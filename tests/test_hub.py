@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -220,7 +221,7 @@ draft.write_text(
 
 @pytest.mark.parametrize(
     "draft, kind, as_user",
-    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", False)],
+    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", True)],
     ids=["free-input", "draft", "autopilot"],
 )
 def test_the_claude_hook_wakes_the_agent_with_the_answer(
@@ -243,6 +244,7 @@ def test_the_claude_hook_wakes_the_agent_with_the_answer(
     store.answer(task, question, "Yes\x1b @README", kind)
     assert child.wait(10) == (0 if as_user else 2)
     said = (tmp_path / "sent").read_text() if as_user else child.stderr.read().replace("\x1b", " ")
+    assert ("Autopilot" in said) is (kind == "autopilot")
     assert [line.strip() for line in said.splitlines()[1:]] == [
         "Question: Merge it",
         "to main?",
@@ -623,9 +625,35 @@ def test_an_update_with_homebrew_keeps_the_installation(tmp_path):
         opt.parent.mkdir(exist_ok=True)
         opt.symlink_to(keg)
 
+    def serves(version: str) -> bool:
+        for _ in range(100):
+            try:
+                link = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                link.request("GET", "/api/version")
+                if json.load(link.getresponse()) == {"agent-hub": version}:
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.1)
+        return False
+
     brew("1.0.0")
     run(opt / "libexec/bin/agent-hub", "install")
-    brew("1.1.0")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    command = [sys.executable, opt / "libexec/bin/agent-hub", "serve", "--port", str(port)]
+    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": ""}
+    running = subprocess.Popen(
+        command, env={**env, **home}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert serves("1.0.0")
+        brew("1.1.0")
+        assert serves("1.1.0") and running.poll() is None  # the same process, so agterm keeps its session
+    finally:
+        running.kill()
+        running.wait()
     links = [path for path in tmp_path.rglob("agent-hub") if path.is_symlink() and path != opt]
     assert len(links) == 4 and all(path.exists() for path in links)
     assert run(tmp_path / ".local/bin/agent-hub", "--version") == "1.1.0\n"

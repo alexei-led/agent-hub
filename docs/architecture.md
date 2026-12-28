@@ -51,7 +51,7 @@ The page sends the number of the brief with the answers. If the agent sent a new
 
 Claude Code tells the agent that a text from a hook is not from the user, thus not an approval. For this reason the hook types your answer into the terminal of the agent. First it types one character. If this character does not show alone, the input has a draft or is not ready. Then the hook deletes the character and ends with exit code 2: `asyncRewake` starts the turn, but the agent can ask you again before a merge or a deletion.
 
-The hub never types an answer of autopilot. It always goes through the hook. In Pi, the extension sends the answer as a user message.
+The hook also types an answer of autopilot. This text starts with "Autopilot", so the agent and the transcript show who decided. The reminder about a turn without a reason is not from you, and the hook never types it. In Pi, the extension sends the answer as a user message.
 
 ## A session that already runs gets a task
 
@@ -156,7 +156,7 @@ There is one database. `space` divides the tasks into personal and work tasks.
 | Failure | Result |
 |---|---|
 | The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
-| An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. `agent-hub open` replaces the old server. |
+| An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
 | The session closes | The task moves to "Needs you". You can continue it. |
 | agterm does not answer | The page shows the error and the last known sessions. |
@@ -166,6 +166,6 @@ There is one database. `space` divides the tasks into personal and work tasks.
 
 - The server accepts requests only from its own page on this Mac.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
-- Your answer on the page is an approval of what the question says. Permission prompts stay in the terminal.
+- Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
 - `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

@@ -84,7 +84,13 @@ class View:
                     or (term.agent(node) and not node.get("parent"))
                 )
             ]
-            return {"now": tasks, "sessions": others, "trouble": trouble, "spaces": list(accounts.accounts)}
+            return {
+                "now": tasks,
+                "sessions": others,
+                "trouble": trouble,
+                "spaces": list(accounts.accounts),
+                "version": __version__,
+            }
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
         """The search in all tasks, one task, or the finished ones."""

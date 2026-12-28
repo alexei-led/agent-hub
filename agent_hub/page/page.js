@@ -26,6 +26,7 @@ let chosen = location.hash.slice(1),
   drawn = ["", ""],
   noteTimer,
   setup = null,
+  renewed = false,
   touched = new Set(); // fields of a new task that the user changed
 const drafts = JSON.parse(saved("drafts") || "{}");
 
@@ -58,7 +59,7 @@ const countdown = (x, text) => el("span", { "data-at": x.pick[1], "data-text": t
 const held = (x) =>
   x.autopilot && x.question && !x.pick
     ? x.question.guarded
-      ? "Autopilot leaves this one to you: the agent marked it as a deletion, a cost or a publication."
+      ? "Autopilot leaves this one to you: the agent marked it as a deletion, a cost, a release or a message to people."
       : "Autopilot leaves this one to you: not every decision has a recommendation."
     : "";
 const loose = () => state.sessions.filter((x) => !x.needs && mine(x)); // agents without a task
@@ -951,7 +952,9 @@ async function load() {
     const r = await fetch("/api/state", { headers: tag ? { "If-None-Match": tag } : {}, cache: "no-store" });
     if (r.status === 200) {
       tag = r.headers.get("ETag");
+      const version = state.version;
       state = await r.json();
+      renewed ||= !!version && version !== state.version;
     } else if (r.status !== 304) throw new Error();
     const tasks = async (query) => {
         const r = await fetch(`/api/tasks?${new URLSearchParams(query)}`);
@@ -969,6 +972,8 @@ async function load() {
     tag = "";
     state = { ...state, trouble: "The hub server does not answer. Run agent-hub open again." };
   }
+  // After an update, but not under the hands of the user: letters outside a field are commands.
+  if (renewed && !document.activeElement?.matches("input, textarea, select")) return location.reload();
   draw();
 }
 

@@ -128,9 +128,9 @@ flowchart LR
   classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-> Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge.
+> Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge, and the agent accepts this as your approval.
 
-Agents mark a question "only for you" if the answer deletes data for good, spends money or publishes something. The page then says why autopilot waits. The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
+Agents mark a question "only for you" if the answer deletes data for good, spends money, publishes a release or sends a message to people. Autopilot can open a pull request and ask for a review. The page then says why autopilot waits. The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
 
 ## Commands
 

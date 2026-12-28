@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from agent_hub import config, term
-from agent_hub.store import FROM_USER, Agent, Store
+from agent_hub.store import Agent, Store
 
 POLL = 0.5
 
@@ -84,9 +84,10 @@ def claude(store: Store) -> int:
         words, model = last_turn(event)
         store.used(agent.conversation, model)
         text = store.stopped(agent.conversation, words)
-    text = text or wait_for_user(store, agent.conversation, sys.stderr.fileno())
-    if not text or (text.startswith(FROM_USER) and entered(agent, text)):
-        return 0
+    if not text:
+        text = wait_for_user(store, agent.conversation, sys.stderr.fileno())
+        if not text or entered(agent, text):
+            return 0
     print(text, file=sys.stderr, flush=True)
     return 2
 

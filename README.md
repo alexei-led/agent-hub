@@ -30,10 +30,9 @@ To update, type:
 
 ```sh
 brew upgrade agent-hub
-agent-hub open
 ```
 
-`agent-hub open` replaces the server of the old version. In Pi, type `/reload`.
+The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from version 0.1, also type `agent-hub open`.
 
 ## What it does
 
