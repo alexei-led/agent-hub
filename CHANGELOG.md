@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-28)
 
 - Installation and updates with Homebrew: `brew install alexei-led/tap/agent-hub`, then `agent-hub install`.
 - After an update, `agent-hub open` replaces the server of the old version.
