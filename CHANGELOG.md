@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-28)
+
+- In a row with many repositories, "Autopilot on" does not cover their names any more.
+- The terminal of the hub shows no error when a page closes its connection.
+
 ## 0.3.0 (2026-12-28)
 
 - A new page: groups for autopilot, your decisions, results and work at the left, one task with its plan and history at the right. A colored word in each row says what the task is.
