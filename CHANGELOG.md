@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-28)
 
 - Track a session that already runs: select it in "Sessions without a task" and push "Track this session". The agent opens a task with its goal, plan and open question.
 - A new form for a task. Write plain text: the page finds the repositories, the agent and the agterm workspace, and you can change them. agterm creates the workspace.
