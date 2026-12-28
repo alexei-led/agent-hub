@@ -307,6 +307,7 @@ mark {
   font-size: 12.5px;
 }
 .meta b {
+  flex: none;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -316,6 +317,7 @@ mark {
   text-overflow: ellipsis;
 }
 .meta .on {
+  flex: none;
   padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--work) 45%, var(--bg));
   border-radius: 5px;

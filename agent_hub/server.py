@@ -676,6 +676,10 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[s
 class Hub(ThreadingHTTPServer):
     view: View
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # a page that goes away is no error
+            super().handle_error(request, client_address)
+
 
 def server(store: Store, port: int = PORT) -> Hub:
     view, version = View(store), __version__
