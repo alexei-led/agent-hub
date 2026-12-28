@@ -196,9 +196,12 @@ class Trace:
             )
         elif not self.covers(at):
             way.step("none", "typed", note="the log does not go back to this time")
-        elif self.now - at < LATE:
+        elif self.now - at < LATE or (claim and not self.turn(at) and alive(claim["pid"])):
             way.step("wait", "typed", note="now")
             return way.done("ends at claimed: it types now")
+        elif self.turn(at) and not self.user_typed(at):
+            # A hook or a Pi from before the update delivers, but writes no line.
+            way.step("none", "sent" if kind == "pi" else "typed", note="not recorded, but a turn followed")
         elif kind == "pi":
             way.step(
                 "bad", "sent", note="the Pi extension did not record it. After an update, type /reload in Pi"
@@ -220,10 +223,29 @@ class Trace:
         way.step("bad", "turn", note="the agent reported no turn after this")
         return way.done("ends at typed: no turn followed")
 
+    def user_typed(self, after: float) -> bool:
+        """The next turn came from the user in the terminal, so it does not show that the message arrived."""
+        started = next(
+            (line for line in self.lines if line["at"] >= after and line["what"] == "turn.started"), None
+        )
+        return bool(started and started.get("why") == "user" and started["at"] <= self.turn(after))
+
+    def nobody(self) -> str:
+        """Why no agent takes messages for this task, whatever its marks say."""
+        if not self.task["conversation"]:
+            return "no agent has started in the new session"
+        current = self.store.current(self.task["conversation"])
+        if current and current["id"] != self.task["id"]:
+            return f"its conversation went on with task {current['id']}"
+        return ""
+
     def not_claimed(self, way: Way, held: float) -> str:
         if held:
             way.step("wait", "claimed", note=f"held {span(held)} so that you can undo")
             return way.done("ends at answered: held for undo")
+        if why := self.nobody():
+            way.step("bad", "claimed", note=why)
+            return way.done(f"ends at answered: {why}")
         if self.task["busy"]:
             way.step("wait", "claimed", note="the agent works; it takes this when its turn ends")
             return way.done("ends at answered: the agent works")
@@ -252,7 +274,7 @@ class Trace:
 
     def header(self) -> str:
         task, waiter = self.task, self.task["waiter"]
-        agent = "works" if task["busy"] else "idle"
+        agent = self.nobody() or ("works" if task["busy"] else "idle")
         process = (
             ""
             if not waiter or task["busy"]

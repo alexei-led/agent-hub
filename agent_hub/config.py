@@ -59,6 +59,11 @@ class Config:
     def private(self, space: str) -> bool:
         return bool(self.accounts.get(space, {}).get("private"))
 
+    def secret(self, *names: str) -> bool:
+        """The work of a private account, or of nobody known while there is a private account."""
+        known = [name for name in names if name]
+        return any(map(self.private, known or self.accounts))
+
     def folders_with_code(self) -> list[Path]:
         """The repositories in the project folders, where the user can start a task."""
         roots = [Path(root).expanduser() for root in self.projects]

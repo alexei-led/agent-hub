@@ -305,7 +305,10 @@ class Doctor:
             waiter = task["waiter"]
             runs = bool(waiter and trace.alive(waiter))
             idle = not task["busy"] and open_task and self.now - task["updated"] > STUCK
-            if idle and not runs and term.agent(node):
+            # After /clear or a new start, another conversation is there. The page says so.
+            lives = store.agent_in(task["pane"])
+            same = lives and lives.conversation == task["conversation"]
+            if idle and same and not runs and term.agent(node):
                 self.add(
                     "waiter.dead",
                     "a process of the idle agent waits for your messages",
@@ -325,15 +328,17 @@ class Doctor:
                     look,
                     task["id"],
                 )
-            elif (
+                continue
+            idle_for = self.now - (node.get("statusSince") or self.now)
+            if (
                 task["busy"]
                 and node.get("status") not in ("active", "blocked")
-                and self.now - waiting > IDLE_STUCK
+                and min(idle_for, self.now - waiting) > IDLE_STUCK
             ):
                 self.add(
                     "answer.stuck",
                     "a turn that ends lets the agent take your message",
-                    f"the hub has the agent at work, agterm has it idle for {trace.span(self.now - waiting)}",
+                    f"the hub has the agent at work, agterm has it idle for {trace.span(idle_for)}",
                     evidence,
                     "hooks.py claude() Stop, or the hook did not run",
                     task["id"],

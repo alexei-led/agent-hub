@@ -590,10 +590,11 @@ def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
     if new and kind == "pi" and not store.agent_in(pane):
         raise HubError("this Pi does not know the hub yet: type /reload in its terminal")
     if why := term.enter(session, pane, text, tries=5):
-        cwd = node.get("cwd") or ""
-        accounts = config.load()
-        screen = "" if accounts.private(accounts.owner(cwd, [])) else term.keep(session, pane, 0)
-        log.write("track.refused" if new else "answer.notice", why, session=session, screen=screen)
+        accounts, known = config.load(), store.agent_in(pane)
+        owner = accounts.owner(node["cwd"], []) if node.get("cwd") else ""
+        secret = accounts.secret(owner, known.account if known else "")
+        screen = "" if secret else term.keep(session, pane, 0)
+        log.write("track.refused" if new else "say.refused", why, session=session, screen=screen)
         raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
 
 
@@ -681,6 +682,12 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
     else:
         raise HubError(f"no action {name}")
     return {}
+
+
+def number(asked: Any) -> int:
+    """The task that a request is about, for the log. The request can be anything."""
+    task = asked.get("task") if isinstance(asked, dict) else 0
+    return task if isinstance(task, int) else 0
 
 
 def page_said(body: dict[str, Any]) -> None:
@@ -817,7 +824,7 @@ def server(store: Store, port: int = PORT) -> Hub:
             if not self._local() or self.headers.get("Content-Type") != "application/json":
                 return self._json(403, {"error": "not from the hub page"})
             name = self.path.removeprefix("/api/")
-            started = time.time()
+            started, asked = time.time(), {}
             try:
                 asked = json.loads(body)
                 if name == "log":
@@ -834,10 +841,10 @@ def server(store: Store, port: int = PORT) -> Hub:
                 view.current()  # the page asks next, and it must see what this action did
             except (HubError, term.TerminalError) as error:
                 what = "action.refused" if isinstance(error, HubError) else "action.failed"
-                log.failed(what, error, call=name)
+                log.failed(what, error, task=number(asked), call=name)
                 return self._json(409, {"error": str(error)})
             except (KeyError, TypeError, ValueError) as error:
-                log.failed("server.error", error, call=name)
+                log.failed("server.error", error, task=number(asked), call=name)
                 return self._json(400, {"error": f"bad request: {error}"})
             self._json(200, done)
 

@@ -119,15 +119,15 @@ def entered(agent: Agent, text: str, store: Store) -> bool:
         log.write("answer.typed", "", **store.claimed)
         return True
     task = store.claimed["task"]
-    screen = term.keep(agent.session, agent.pane, task) if shareable(store, task) else ""
+    screen = term.keep(agent.session, agent.pane, task) if shareable(store, task, agent) else ""
     log.write("answer.notice", why, screen=screen, **store.claimed)
     return False
 
 
-def shareable(store: Store, task: int) -> bool:
+def shareable(store: Store, task: int, agent: Agent) -> bool:
     """An agent reads the report of a fault, so the screen of a private task is not kept."""
     try:
-        return not config.load().private(store.task(task)["space"])
+        return not config.load().secret(store.task(task)["space"], agent.account)
     except HubError:
         return False
 

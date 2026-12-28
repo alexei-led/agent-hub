@@ -305,6 +305,13 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def locked_out(error: Exception) -> bool:
+    """This process may not write the database."""
+    if isinstance(error, sqlite3.OperationalError):
+        return "readonly" in str(error) or "unable to open" in str(error)
+    return isinstance(error, PermissionError) and str(error.filename).startswith(str(log.home()))
+
+
 def main() -> int:
     args = parser().parse_args()
     log.by = {"serve": "server", "claude-hook": "hook", "pi-hook": "hook", "on-status": "status"}.get(
@@ -314,19 +321,18 @@ def main() -> int:
         return run(args)
     except (HubError, term.TerminalError) as error:
         what = "command.refused" if isinstance(error, HubError) else "command.error"
-        log.failed(what, error, call=args.command)
+        log.failed(what, error, task=getattr(args, "task", 0) or 0, call=args.command)
         print(f"agent-hub: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
-    except (PermissionError, sqlite3.OperationalError) as error:
+    except Exception as error:
         log.failed("command.error", error, call=args.command)
+        if not locked_out(error):
+            raise
         print(
-            f"agent-hub: cannot write {trace.short(database())}: {type(error).__name__}. "
+            f"agent-hub: cannot write {trace.short(database())}: {error}. "
             "In the sandbox of an agent, run this command outside the sandbox.",
             file=sys.stderr,
         )
         return 1
-    except Exception as error:
-        log.failed("command.error", error, call=args.command)
-        raise

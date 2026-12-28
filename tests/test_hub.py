@@ -411,6 +411,11 @@ def test_an_agent_continues_on_its_account_and_router_profile(accounts, kind, en
     assert accounts.launcher(kind, accounts.account(kind, env), router) == command
 
 
+def test_no_screen_is_kept_when_the_account_is_private_or_unknown(accounts):
+    assert accounts.secret("work") and accounts.secret("personal", "work") and accounts.secret("", "")
+    assert not accounts.secret("personal", "") and not Config().secret("", "")
+
+
 def test_the_repository_or_folder_decides_whose_work_it_is(accounts, tmp_path):
     repository = str(tmp_path / "w")
     subprocess.run(["git", "init", "-q", repository], check=True)
@@ -998,6 +1003,14 @@ def unread(store, task, waiter):
         (lambda store, task: log.failed("server.error", KeyError("x")), ["error.internal"]),
         (lambda store, task: log.write("answer.notice", "draft", task=task), ["answer.notice"]),
         (lambda store, task: log.write("answer.typed", task=task, msg=9), []),
+        # The user started a new conversation in the same terminal.
+        (
+            lambda store, task: [
+                store.listen("conv-1", 99999999),
+                store.register(Agent("claude", "S1", "P1", "conv-9")),
+            ],
+            [],
+        ),
     ],
     ids=[
         "healthy",
@@ -1010,6 +1023,7 @@ def unread(store, task, waiter):
         "error",
         "notice",
         "new-answer",
+        "new-conversation",
     ],
 )
 def test_doctor_prints_only_what_differs(store, task, agterm, monkeypatch, tmp_path, then, codes):
@@ -1026,6 +1040,35 @@ def test_doctor_prints_only_what_differs(store, task, agterm, monkeypatch, tmp_p
     assert [line.split()[1] for line in report.splitlines() if line.startswith("✗")] == codes
     assert differences == len(codes)
     assert "Fix sign-in" not in report and "Merge it" not in report
+
+
+@pytest.mark.parametrize(
+    "then, end",
+    [
+        (lambda store, task: log.write("answer.typed", task=task, msg=2), "ends at typed: no turn followed"),
+        # The hook of an older version types the answer and writes no line.
+        (lambda store, task: log.write("turn.started", "hub", task=task), "complete"),
+        (lambda store, task: log.write("turn.started", "user", task=task), "ends at claimed: not typed"),
+    ],
+    ids=["no-turn", "old-hook", "typed-by-the-user"],
+)
+def test_trace_names_the_step_where_an_answer_stops(store, task, monkeypatch, then, end):
+    need(store)
+    store.listen("conv-1", 10)
+    store.answer(task, store.task(task)["question"], "Yes")
+    monkeypatch.setattr(os, "getpid", lambda: 99999999)  # the hook that took it is gone
+    store.claim("conv-1", 10)
+    then(store, task)
+    now = time.time() + 300
+    assert trace.Trace(store, task, log.read(), now).ways()[-1].endswith(f"→ {end}")
+
+
+def test_trace_says_when_the_agent_went_on_with_another_task(store, task):
+    store.finish(LEAD, "Done", True)
+    store.answer(task, None, "One more thing")
+    store.dismiss(task, True)
+    second = store.start(LEAD, "Next", "/work/app", [])
+    assert f"ends at answered: its conversation went on with task {second}" in trace.report(task)
 
 
 def test_the_log_never_stops_the_hub_and_forgets_old_days(store, task, tmp_path):
