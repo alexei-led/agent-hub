@@ -20,6 +20,7 @@ from agent_hub import brief
 AUTOPILOT = 10  # seconds the user has to take the question over
 STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
 ENDED = ("done", "failed")
+FROM_USER = "[agent-hub] The user"
 NUDGE = (
     "[agent-hub] Automatic check, not the user. Your turn ended, but task {id} does not say why. "
     "Run exactly one of these, then stop:\n"
@@ -380,22 +381,23 @@ class Store:
             self._set(task["id"], busy=1, nudged=0, waiter=None)
             if row["kind"] == "task":
                 earlier = self.db.execute(
-                    "select text from message where task=? and kind='earlier'", (task["id"],)
+                    "select 1 from message where task=? and kind='earlier'", (task["id"],)
                 ).fetchone()
                 return (
-                    f"[agent-hub] The user started task {task['id']}, and you lead it. Report with the "
+                    f"{FROM_USER} started task {task['id']}, and you lead it. Report with the "
                     f"agent-hub commands (agent-hub skill).\n\n{row['text']}"
-                    + (f"\n\n[agent-hub] {earlier['text']}" if earlier else "")
+                    # Other agents wrote those tasks, so their text must not count as the user's.
+                    + (f"\n\nThe hub found similar tasks: agent-hub history {task['id']}" if earlier else "")
                 )
             if not row["question"]:
-                return f"[agent-hub] The user wrote about task {task['id']}: {row['text']}"
+                return f"{FROM_USER} wrote about task {task['id']}: {row['text']}"
             asked = self.message(row["question"])["text"]
             who = (
-                "Autopilot, which the user turned on for this task, took your recommendation"
+                "[agent-hub] Autopilot, which the user turned on for this task, took your recommendation"
                 if row["kind"] == "autopilot"
-                else "The user answered your question"
+                else f"{FROM_USER} answered your question"
             )
-            return f"[agent-hub] {who} in task {task['id']}.\nQuestion: {asked}\nAnswer: {row['text']}"
+            return f"{who} in task {task['id']}.\nQuestion: {asked}\nAnswer: {row['text']}"
 
     # The user
 

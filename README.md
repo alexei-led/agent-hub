@@ -20,7 +20,7 @@ It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac
    agent-hub install
    ```
 
-2. Start your Claude Code sessions again. In Pi, type `/reload`.
+2. In each open Pi session, type `/reload`. Claude Code sessions find the hub at their next turn.
 3. Type `agent-hub open`. The page opens in agterm.
 4. Type a new task at the bottom of the page. For an agent that already works, tell it: "Track this work in agent-hub."
 
