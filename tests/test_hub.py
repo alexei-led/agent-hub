@@ -639,6 +639,7 @@ def test_open_replaces_the_server_of_the_version_before_an_update(store, agterm,
             now.server_close()
             del agterm[args[-1]]
         elif args[:2] == ("session", "new"):
+            assert {"--workspace-name=agent-hub", "--create-workspace"} <= set(args)
             now = serve(__version__, port)
             agterm["S6"] = {**node("S6", ""), "name": "agent-hub"}
         return "S6\n"

@@ -121,7 +121,17 @@ def open_hub() -> None:
     if not session:
         command = shlex.join([sys.executable, str(LAUNCHER), "serve"])
         session = term.ctl(
-            "session", "new", "--name", NAME, "--cwd", str(Path.home()), "--no-select", "--command", command
+            "session",
+            "new",
+            "--name",
+            NAME,
+            f"--workspace-name={NAME}",
+            "--create-workspace",
+            "--cwd",
+            str(Path.home()),
+            "--no-select",
+            "--command",
+            command,
         ).strip()
     if not becomes(__version__):
         raise HubError(f"the server does not answer on {URL}; look at the {NAME} session")

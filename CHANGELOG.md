@@ -5,6 +5,7 @@
 - You answer a question from the terminal in place. "Open the terminal" stays only for a permission prompt, a login or a different dialog, and the page shows its text.
 - If an agent asks you only in the terminal, the hub tells it to ask on the page, with answers to select.
 - The page shows the version of agent-hub that runs.
+- `agent-hub open` starts the hub in its own agterm workspace, `agent-hub`.
 
 ## 0.2.0 (2026-12-28)
 

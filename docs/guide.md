@@ -138,7 +138,7 @@ The agents use most commands. You use these:
 
 | Command | Result |
 |---|---|
-| `agent-hub open` | Opens the page |
+| `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |
