@@ -103,6 +103,8 @@ sequenceDiagram
   Server-->>Agent: Your text, or "read task 12"
 ```
 
+The search for similar tasks is the same for a draft on the page (`/api/similar`) and for the agent of a new task. The page shows all tasks, but an agent gets only those that its account can read.
+
 If the worktree of a continued task is gone, the session starts in the main checkout.
 
 ## Data

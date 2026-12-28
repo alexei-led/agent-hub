@@ -96,6 +96,8 @@ Push "New task" or the key `n` on each view. Write what must be done in plain te
 | Agent | The agent that you used last for this account. For a private repository, only agents of its account |
 | agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
 
+Below the text, the page shows a maximum of three tasks with similar words, open or finished. Push one to read it. Your text stays as a draft.
+
 The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft. In an open list, `Esc` closes only the list.
 
 ### A team

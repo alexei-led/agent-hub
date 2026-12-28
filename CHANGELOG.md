@@ -7,6 +7,7 @@
 - The fields of a task are not locked any more after a short loss of the connection.
 - On a phone, the window for a new task uses the full screen, also in landscape, and fits above the keyboard. "Start" stays on the screen while you write, and all buttons are large enough to touch.
 - In the window for a new task, `Esc` in a list closes only the list, and a list of repositories stays at its position after a selection.
+- While you write a new task, the page shows similar tasks below the text.
 
 ## 0.4.1 (2026-12-28)
 

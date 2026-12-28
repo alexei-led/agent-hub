@@ -696,13 +696,15 @@ class Store:
                 ).fetchall()
         return first + [row for row in rows if not first or row["id"] != first[0]["id"]]
 
-    def similar(self, task_id: int) -> list[sqlite3.Row]:
-        """Tasks whose title and goal share at least two rare words with this one, the same repository first."""
-        task = self.task(task_id)
+    def similar(self, text: str, checkout: str, but: int = 0) -> list[sqlite3.Row]:
+        """Tasks whose title and goal share at least two rare words with the text, the same repository first.
+
+        but is the task that the text is from.
+        """
         total = self.db.execute("select count(*) from words").fetchone()[0]
         score: Counter[int] = Counter()
         shared: Counter[int] = Counter()
-        for stem in stems(f"{task['title']} {task['goal']}")[:80]:
+        for stem in stems(text)[:80]:
             found = [
                 row[0]
                 for row in self.db.execute(
@@ -712,14 +714,14 @@ class Store:
             if len(stem) > 2 and found and len(found) <= max(3, total // 8):
                 score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
                 shared.update(found)
-        rows = [self.task(other) for other in score if other != task_id and shared[other] > 1]
-        return sorted(
-            rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == task["checkout"] else 1)
-        )
+        rows = [self.task(other) for other in score if other != but and shared[other] > 1]
+        return sorted(rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == checkout else 1))
 
     def recall(self, task_id: int, allowed: Callable[[sqlite3.Row], bool]) -> str:
         """Tell the agent about earlier work. Words alone are often wrong, so the agent judges, not the user."""
-        rows = [row for row in self.similar(task_id) if allowed(row)][:3]
+        task = self.task(task_id)
+        found = self.similar(f"{task['title']} {task['goal']}", task["checkout"], task_id)
+        rows = [row for row in found if allowed(row)][:3]
         if not rows:
             return ""
         text = "\n".join(

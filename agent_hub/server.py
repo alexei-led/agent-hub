@@ -178,6 +178,12 @@ class View:
             rows, total, projects = self.store.archive(int(limit), space, project, bool(failed))
         return {"tasks": [self._row(row, row["at"]) for row in rows], "total": total, "projects": projects}
 
+    def similar(self, text: str = "", project: str = "") -> list[dict[str, Any]]:
+        """Up to three tasks that look like the draft of a new one."""
+        with self.lock:
+            rows = self.store.similar(text, project)[:3]
+            return [self._row(row, self.store.changes(row["id"])[-1]["at"]) for row in rows]
+
     @staticmethod
     def _row(row: sqlite3.Row, since: float) -> dict[str, Any]:
         keep = ("id", "title", "note", "state", "space", "kind", "account", "router", "found")
@@ -717,6 +723,11 @@ class Hub(ThreadingHTTPServer):
 
 def server(store: Store, port: int = PORT) -> Hub:
     view, version = View(store), __version__
+    lists: dict[str, Callable[..., Any]] = {
+        "/api/tasks": view.listed,
+        "/api/done": view.done,
+        "/api/similar": view.similar,
+    }
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -797,9 +808,9 @@ def server(store: Store, port: int = PORT) -> Hub:
                     value: Any = {"agent-hub": version}
                 elif address.path == "/api/state":
                     return self._tagged(*view.current()[:2])
-                elif address.path in ("/api/tasks", "/api/done"):
+                elif address.path in lists:
                     query = {key: values[0] for key, values in parse_qs(address.query).items()}
-                    value = (view.done if address.path == "/api/done" else view.listed)(**query)
+                    value = lists[address.path](**query)
                 elif address.path == "/api/start":
                     value = where(config.load())
                 else:

@@ -10,6 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 
@@ -198,6 +199,25 @@ def test_find_reads_everything_that_was_said(store, text, found):
         LEAD, [brief.decision("Which fix?", "A retry repeats it.", ["Key :: Needs an idempotency column"])]
     )
     assert [row["title"] for row in store.find(text)] == (["Duplicate invoice"] if found else [])
+
+
+@pytest.mark.parametrize(
+    "text, project, found",
+    [
+        ("Invoice was sent twice again", "", [1, 2]),
+        ("The invoice is sent twice", "/w/shop", [2, 1]),
+        ("A new invoice", "", []),
+        ("", "", []),
+    ],
+    ids=["open-and-ended", "same-repository-first", "one-word", "empty"],
+)
+def test_a_draft_finds_similar_tasks(hub, store, text, project, found):
+    store.start(LEAD, "Invoice sent twice", "/w/billing", [], goal="A retry repeats it")
+    store.finish(LEAD, "Merged", True)
+    store.start(LEAD, "Invoice sent twice by the shop", "/w/shop", [])
+    rows = json.loads(hub("GET", f"/api/similar?{urlencode({'text': text, 'project': project})}")[1])
+    assert [row["id"] for row in rows] == found
+    assert all({"title", "state", "since", "repos"} <= set(row) for row in rows)
 
 
 def test_a_silent_stop_is_asked_about_once_and_then_shown_to_the_user(store, task):
