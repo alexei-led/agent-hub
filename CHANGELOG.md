@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-28)
 
 - One page in agterm for the tasks of Claude Code and Pi agents: decisions with context, answers and a recommendation, progress, and results.
 - Start a task on the page: select the project, the agent and the router profile. agterm opens the session.
