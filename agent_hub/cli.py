@@ -14,7 +14,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from agent_hub import __version__, brief, config, doctor, hooks, log, term, trace
+from agent_hub import __version__, brief, config, doctor, hooks, log, phone, term, trace
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
@@ -202,6 +202,10 @@ def parser() -> argparse.ArgumentParser:
     way = add("trace", "Show the way of each question and answer of a task, and where it stops.")
     way.add_argument("task", type=int)
     add("doctor", "Show what is not as it must be, and numbers for the last week. Ends with 1 if so.")
+    phone_way = add("phone", "Examine if a paired iPhone can open the page. Ends with 1 if not.")
+    phone_way.add_argument(
+        "--allow", action="store_true", help="let the SSH server open localhost pages; asks for sudo"
+    )
     add("open", "Show the hub in agterm.")
     serve = add("serve", "Run the server.")
     serve.add_argument("--port", type=int, default=PORT)
@@ -229,6 +233,8 @@ def run(args: argparse.Namespace) -> int:
         text, differences = doctor.report(PORT)
         print(text)
         return 1 if differences else 0
+    if args.command == "phone":
+        return phone.report(args.allow)
     store = Store()
     if args.command == "claude-hook":
         return hooks.claude(store)

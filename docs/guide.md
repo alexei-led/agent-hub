@@ -40,7 +40,40 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 | `d` | Show finished tasks |
 | `?` | Show all keys |
 
-You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. Open the hub session there. agterm brings the page to the iPhone through its SSH connection, thus you set up nothing more. To speak a text, use the dictation of the Mac or the iPhone.
+You can undo an answer for 3 seconds. To speak a text, use the dictation of the Mac or the iPhone.
+
+### The page on an iPhone
+
+The same page operates in the agterm application on an iPhone.
+
+```mermaid
+flowchart LR
+  phone[agterm on the iPhone<br/>127.0.0.1, a free port]:::ext
+  tail[Tailscale<br/>port 22]:::ext
+  ssh[SSH server<br/>of the Mac]:::ext
+  hub[Hub<br/>127.0.0.1:7431]:::core
+
+  phone --> tail --> ssh --> hub
+
+  classDef core fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext  fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+1. Pair the iPhone in agterm: Settings, Phones, Add Phone. This needs an SSH server on the Mac, usually Remote Login.
+2. On the Mac, type `agent-hub phone`. It finds the SSH server that the iPhone uses, also behind `tailscale serve`, and says if the iPhone can open the page. It changes nothing.
+3. If it cannot, type `agent-hub phone --allow` in a terminal. This needs your password, because it changes the settings of the SSH server.
+4. Close agterm on the iPhone and open it again. Then open the session `agent-hub`.
+
+The iPhone shows an address with `127.0.0.1` and a number that is not 7431. This is correct: agterm listens there and sends the page through SSH.
+
+`--allow` puts some lines at the top of the settings file of that server:
+
+- The SSH server can then forward to each port of `localhost`, `127.0.0.1` and `::1` on this Mac. Thus a hub on a different port and other localhost pages in agterm operate too.
+- It does not open other computers. If all forwarding was off, the other types stay off.
+- The old file stays next to the new one, with the date in its name. To go back, copy it over the new one and restart the SSH server.
+- Each key that can log in through this server gets the same right, if the key has no limit of its own.
+
+Do not give the hub a Tailscale address with `tailscale serve` or `tailscale funnel`. The hub has no password and can type in your terminals. It refuses such requests.
 
 ## New task
 
@@ -218,6 +251,7 @@ The agents use most commands. You use these:
 | `agent-hub history --find TEXT` | Finds old tasks |
 | `agent-hub trace 12` | Shows where the way of an answer stops |
 | `agent-hub doctor` | Shows what is not as it must be |
+| `agent-hub phone` | Shows if a paired iPhone can open the page. `--allow` corrects the SSH server |
 
 ## Accounts and routers
 
@@ -291,6 +325,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |
 | "The question changed" | The agent asked a new question | Read the new question and answer it. |
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
+| On the iPhone, the terminals operate but the page does not open | The SSH server refuses to forward to localhost | Type `agent-hub phone`, then `agent-hub phone --allow`. |
 | A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
 
 For a different problem, type `agent-hub doctor`.

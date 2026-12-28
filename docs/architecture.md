@@ -183,6 +183,7 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 | `cli.py`, `install.py` | Commands and installation |
 | `log.py`                | The log for diagnosis                                                     |
 | `trace.py`, `doctor.py` | Reports from the log and the database. They only read.                    |
+| `phone.py` | Examines and corrects the SSH server that a paired iPhone uses |
 | `pi/index.ts` | The Pi extension |
 
 ## The log
@@ -223,7 +224,7 @@ The store writes its events after the commit, so a change that was rolled back i
 
 ## Security limits
 
-- The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port.
+- The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port. `agent-hub phone --allow` lets the SSH server forward only to the ports of this Mac.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
