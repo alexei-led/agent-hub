@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -438,9 +439,16 @@ def agterm(monkeypatch):
 
 
 @pytest.fixture
-def hub(store, agterm):
+def running(store, agterm):
     running = server(store, 0)
     threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
+    yield running
+    running.shutdown()
+    running.server_close()
+
+
+@pytest.fixture
+def hub(running):
 
     def call(method, path, body=None, **headers):
         link = http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5)
@@ -454,9 +462,83 @@ def hub(store, agterm):
         reply = link.getresponse()
         return reply.status, reply.read()
 
-    yield call
-    running.shutdown()
-    running.server_close()
+    return call
+
+
+@pytest.mark.parametrize(
+    "headers, status",
+    [
+        ({}, 200),
+        ({"Accept": "image/avif"}, 403),
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Host": "evil.example"}, 403),
+    ],
+    ids=["page", "image", "other-site", "origin", "host"],
+)
+def test_only_the_page_gets_a_stream_and_only_a_few(running, headers, status):
+    links, replies = [], []
+
+    def stream():
+        links.append(http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5))
+        links[-1].request("GET", "/api/events", headers={"Accept": "text/event-stream", **headers})
+        replies.append(links[-1].getresponse())  # a reply that is dropped closes its stream
+        if replies[-1].status != 200:
+            replies[-1].read()
+        return replies[-1].status
+
+    assert stream() == status
+    if status == 200:
+        assert [stream() for _ in range(8)][-2:] == [200, 503]
+        for reply in replies:
+            reply.close()
+
+
+def test_the_page_hears_of_a_write_from_another_process(running, store, task):
+    view = running.view
+    view.current()  # reads the screens
+    view.pool = ThreadPoolExecutor(1)  # as after start(): built only after a change
+    link = http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5)
+    link.request("GET", "/api/events", headers={"Accept": "text/event-stream"})
+    reply = link.getresponse()
+
+    def told():
+        while not (line := reply.readline()).startswith(b"data: "):
+            pass
+        return line.decode()[6:].strip()
+
+    first = told()
+    assert view.current()[0] == first
+    ask(Store(), task)  # as agent-hub need does
+    tag, _, state = view.current()
+    assert state["now"][0]["needs"] == "question" and told() == tag != first
+    link.close()
+
+
+def test_a_slow_screen_holds_nothing_back_and_an_old_one_is_not_shown(store, agterm, monkeypatch):
+    free, screen = threading.Event(), STATUS_LINE.format(mark="❓", typed="")
+    monkeypatch.setattr(term, "screen", lambda _: free.wait(5) and screen)
+    view = View(store)
+    view.pool = ThreadPoolExecutor(1)
+
+    def shown():
+        return next(s["text"] for s in view.current()[2]["sessions"] if s["session"] == "S9")
+
+    def until(text):
+        free.set()
+        for _ in range(100):
+            if text in shown():
+                return True
+            time.sleep(0.01)
+        return False
+
+    assert shown() == ""
+    assert until("delete the three")
+    free.clear()
+    agterm["S9"] = {**agterm["S9"], "statusSince": 2}  # another turn: what it asked before is gone
+    view.read_tree()
+    assert shown() == ""
+    assert until("delete the three")
 
 
 def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_path):

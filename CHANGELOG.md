@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The page shows a change at once: a report of an agent in less than 0.1 s, a change in agterm in less than 0.4 s. It asks nothing while nothing changes.
+- A slow agterm does not stop the page any more.
+
 ## 0.2.1 (2026-12-28)
 
 - You answer a question from the terminal in place. "Open the terminal" stays only for a permission prompt, a login or a different dialog, and the page shows its text.

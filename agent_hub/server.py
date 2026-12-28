@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import sqlite3
@@ -13,7 +14,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -31,6 +34,13 @@ FILES = {
     "/page.js": ("page.js", "text/javascript"),
 }
 TREE_AGE, SCREEN_AGE = 1.5, 15
+# How often the server looks for a write from another process, and how old the tree gets while events come.
+LOOK, EVENTS_AGE = 0.05, 5
+# agterm events that change nothing on the page.
+QUIET = {"session.selected", "pane.focused", "progress", "message", "notify", "opener.run"}
+STREAMS, PING = 8, 3
+# Actions that drive agterm. Only one runs at a time, so that two clicks do not start two sessions.
+TERMINAL = ("begin", "track", "say", "continue", "close")
 HOLD, START = 4, 25
 TRACK = (
     f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
@@ -60,21 +70,71 @@ def notify(title: str, text: str) -> None:
 
 
 class View:
-    """What the page shows: the tasks, and the other sessions with an agent."""
+    """What the page shows: the tasks, and the other sessions with an agent.
+
+    start() keeps one snapshot current in the background, so that a request does not wait for agterm.
+    Without it, each request builds the state.
+    """
 
     def __init__(self, store: Store):
         self.store = store
-        self.lock = threading.RLock()
+        self.lock = threading.RLock()  # the store and the snapshot
+        self.acting = threading.Lock()
         self.tree: tuple[float, dict[str, dict[str, Any]], str] = (0, {}, "")
-        self.cached: dict[tuple[str, str], tuple[float, Any]] = {}
+        self.reading = threading.Lock()  # an older tree must not replace a newer one
+        self.cached: dict[tuple[str, str], tuple[float, Hashable, Any]] = {}
+        self.fetching: set[tuple[str, str]] = set()
+        self.pool: ThreadPoolExecutor | None = None
+        self.stale, self.seen = True, -1
+        self.snapshot: tuple[str, bytes, dict[str, Any]] = ("", b"", {})
+        self.changed = threading.Condition()
+        self.moved = threading.Event()  # agterm said that something changed
+        self.events: subprocess.Popen[str] | None = None
+        self.streams = threading.BoundedSemaphore(STREAMS)
         self.marked = ""
         self.told: set[tuple[Any, ...]] | None = None
         self.pulls: dict[str, tuple[float, str]] = {}  # when GitHub was asked, and what it said
         self.left: dict[int, tuple[float, list[tuple[str, bool]]]] = {}  # the same for git
         self.ending: dict[int, sqlite3.Row] = {}  # tasks that show what is left in git
 
-    def state(self) -> dict[str, Any]:
+    def start(self) -> None:
+        self.pool = ThreadPoolExecutor(4)
+        for work in (
+            self.follow_events,
+            self.follow_tree,
+            self.watch,
+            self.follow_news,
+            self.follow_pulls,
+            self.follow_git,
+        ):
+            threading.Thread(target=work, daemon=True).start()
+
+    def stop(self) -> None:
+        if self.events:
+            self.events.kill()
+
+    def current(self) -> tuple[str, bytes, dict[str, Any]]:
+        """The tag, the JSON and the value of the state. It is built again only after a change."""
         with self.lock:
+            version = self.store.version()
+            if self.pool is None or self.stale or version != self.seen:
+                self.stale, self.seen = False, version
+                state = self.state()
+                body = encode(state)
+                if body != self.snapshot[1]:
+                    self.snapshot = (etag(body), body, state)
+                    with self.changed:
+                        self.changed.notify_all()
+            return self.snapshot
+
+    def wait(self, tag: str, seconds: float) -> str:
+        """The tag of the snapshot, as soon as it is not this one, or after the given time."""
+        with self.changed:
+            self.changed.wait_for(lambda: self.snapshot[0] != tag, seconds)
+            return self.snapshot[0]
+
+    def state(self) -> dict[str, Any]:
+        with self.lock, self.store.read_at_once():
             sessions, trouble = self._sessions()
             try:
                 accounts = config.load()
@@ -173,25 +233,74 @@ class View:
         ]
         return list(dict.fromkeys(facts))
 
-    def watch(self) -> None:
-        """Autopilot, notifications and the mark on the hub's own session work while the page is closed."""
-        while True:
-            time.sleep(TREE_AGE)
+    def read_tree(self) -> None:
+        with self.reading:
             try:
-                with self.lock:
-                    taken = self.store.steer()
-                    state = self.state()
+                self.tree = (time.time(), term.sessions(), "")
+            except (term.TerminalError, ValueError, KeyError, TypeError) as error:
+                self.tree = (time.time(), self.tree[1], f"agterm does not answer: {error}")
+        self.stale = True
+
+    def follow_events(self) -> None:
+        """agterm reports a change at once. An agterm without events leaves only the timed reading."""
+        pause = 1.0
+        while True:
+            started = time.time()
+            try:
+                with term.events() as self.events:
+                    for line in self.events.stdout or ():
+                        if json.loads(line).get("kind") not in QUIET:
+                            self.moved.set()
+            except (term.TerminalError, OSError, ValueError, AttributeError) as error:
+                print(f"agterm events: {type(error).__name__}", file=sys.stderr)
+                self.stop()
+            pause = 1.0 if time.time() - started > 60 else min(pause * 2, 60.0)
+            time.sleep(pause)
+
+    def follow_tree(self) -> None:
+        while True:
+            self.read_tree()
+            # Events do not tell all: not which program runs, and not the folder of a session.
+            streaming = self.events is not None and self.events.poll() is None
+            self.moved.wait(EVENTS_AGE if streaming and not self.tree[2] else TREE_AGE)
+            self.moved.clear()
+
+    def watch(self) -> None:
+        """Keeps the snapshot current, and does the work of autopilot while the page is closed."""
+        steering = Store(self.store.path)
+        due = 0.0
+        while True:
+            started = time.time()
+            try:
+                if started >= due:
+                    due = started + TREE_AGE
+                    for title, answer in steering.steer():
+                        if OWN:
+                            notify(title, f"Autopilot answered: {answer}")
+                    self.stale = True  # some things change with time only, and config.json can change
+                self.current()
+            except Exception as error:  # noqa: BLE001 (without this thread, the page gets no news)
+                print(f"{type(error).__name__}: {error}", file=sys.stderr)
+            # A large state takes long to build: many writes must not keep the Mac busy with it.
+            time.sleep(max(LOOK, 3 * (time.time() - started)))
+
+    def follow_news(self) -> None:
+        """Notifications and the mark on the hub's own session. agtermctl can be slow, thus apart."""
+        tag = ""
+        while True:
+            tag = self.wait(tag, TREE_AGE)
+            state = self.snapshot[2]
+            if not OWN or not state:
+                continue
+            try:
                 tasks = [task for task in state["now"] if task["needs"] and not task["pick"]]
-                if OWN:
-                    for title, answer in taken:
-                        notify(title, f"Autopilot answered: {answer}")
-                    self.tell(tasks)
+                self.tell(tasks)
                 waits = tasks or [other for other in state["sessions"] if other["needs"]]
                 mark = "blocked" if waits else "idle"
-                if OWN and mark != self.marked:
+                if mark != self.marked:
                     term.ctl("session", "status", mark, "--target", OWN)
                     self.marked = mark
-            except (HubError, term.TerminalError, sqlite3.Error) as error:
+            except term.TerminalError as error:
                 print(error, file=sys.stderr)
 
     def tell(self, tasks: list[dict[str, Any]]) -> None:
@@ -209,12 +318,9 @@ class View:
             notify(task["title"], text)
 
     def _sessions(self) -> tuple[dict[str, dict[str, Any]], str]:
-        at, known, _ = self.tree
-        if time.time() - at > TREE_AGE:
-            try:
-                self.tree = (time.time(), term.sessions(), "")
-            except (term.TerminalError, ValueError) as error:
-                self.tree = (time.time(), known, f"agterm does not answer: {error}")
+        at = self.tree[0]
+        if not at or (self.pool is None and time.time() - at > TREE_AGE):
+            self.read_tree()
         return self.tree[1], self.tree[2]
 
     def _task(
@@ -241,9 +347,9 @@ class View:
         else:
             self.ending.pop(row["id"], None)
         stopped = node and needs == "terminal"
-        text, dialog = self._keep("screen", row["session"], self._screen) if stopped else ("", "")
+        text, dialog = self._shown(node) if stopped else ("", "")
         messages = [dict(message) for message in self.store.messages(row["id"])]
-        question = next((message for message in messages if message["id"] == row["question"]), None)
+        question = dict(self.store.message(row["question"])) if row["question"] else None
         if question:
             question = {**question, "decisions": json.loads(question["decisions"])}
         repositories = [
@@ -285,9 +391,9 @@ class View:
 
     def _other(self, node: dict[str, Any], accounts: config.Config) -> dict[str, Any]:
         folder, reviews = node.get("cwd") or "", [review["title"] for review in node.get("reviews", [])]
-        home = self._keep("checkout", folder, config.checkout) if folder else ""
+        home = self._keep("checkout", folder, config.checkout, "") if folder else ""
         busy = node.get("status") == "active"
-        text, dialog = ("", "") if reviews or busy else self._keep("screen", node["id"], self._screen)
+        text, dialog = ("", "") if reviews or busy else self._shown(node)
         # A menu that the user opened also covers the input. Only a blocked agent needs the user.
         text = dialog if dialog and node.get("status") == "blocked" else text
         return {
@@ -299,7 +405,7 @@ class View:
             "open": True,
             "repos": [Path(home).name] if home else [],
             "review": reviews[0] if reviews else "",
-            "space": self._keep("owner", folder, lambda path: accounts.owner(path, [])) if folder else "",
+            "space": self._keep("owner", folder, lambda path: accounts.owner(path, []), "") if folder else "",
             "needs": "review" if reviews else "terminal" if text or node.get("status") == "blocked" else "",
             "since": node.get("statusSince") or 0,
             "text": text,
@@ -315,13 +421,43 @@ class View:
             return "", ""
         return term.question_on(text) or "", term.dialog(text)
 
-    def _keep(self, kind: str, key: str, make: Callable[[str], Any]) -> Any:
-        """Git and screens are too slow for every request."""
-        at, value = self.cached.get((kind, key), (0, None))
-        if time.time() - at > SCREEN_AGE:
+    def _shown(self, node: dict[str, Any]) -> tuple[str, str]:
+        # A screen that was read before the last change of status says nothing about this turn.
+        stamp = (node.get("status"), node.get("statusSince"))
+        return self._keep("screen", node["id"], self._screen, ("", ""), stamp)
+
+    def _keep(
+        self, kind: str, key: str, make: Callable[[str], Any], default: Any, stamp: Hashable = None
+    ) -> Any:
+        """Git and screens are too slow for every build. After start(), they are read in the background."""
+        at, was, value = self.cached.get((kind, key), (0, stamp, default))
+        if at and was == stamp and time.time() - at <= SCREEN_AGE:
+            return value
+        if self.pool is None:
             value = make(key)
-            self.cached[kind, key] = (time.time(), value)
-        return value
+            self.cached[kind, key] = (time.time(), stamp, value)
+            return value
+        if (kind, key) not in self.fetching:
+            self.fetching.add((kind, key))
+            self.pool.submit(self._fetch, kind, key, make, stamp)
+        return value if was == stamp else default
+
+    def _fetch(self, kind: str, key: str, make: Callable[[str], Any], stamp: Hashable) -> None:
+        try:
+            value = make(key)
+            with self.lock:
+                self.cached[kind, key] = (time.time(), stamp, value)
+                self.stale = True
+        finally:
+            self.fetching.discard((kind, key))
+
+
+def encode(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(errors="replace")
+
+
+def etag(body: bytes) -> str:
+    return f'"{hashlib.sha1(body).hexdigest()}"'
 
 
 def pull_state(link: str) -> str:
@@ -389,7 +525,12 @@ def where(accounts: config.Config) -> dict[str, Any]:
     }
 
 
-def begin(store: Store, body: dict[str, Any]) -> int:
+# What an action calls after it changed agterm and before it writes, so that no build shows a task whose new
+# session is not in the tree yet, or a closed session as one without a task.
+Reread = Callable[[], None]
+
+
+def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     """A new task: its text waits in the hub for the agent that starts in the new session."""
     accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
     if not text:
@@ -409,6 +550,7 @@ def begin(store: Store, body: dict[str, Any]) -> int:
             raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
     session = open_session(command, text.splitlines()[0], folder, "", name)
+    reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [TEAM] if body.get("team") else []
@@ -435,7 +577,7 @@ def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
         raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
 
 
-def proceed(store: Store, task: sqlite3.Row) -> None:
+def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     """Continue a task whose session is closed, on the same agent, account and router profile."""
     sessions = term.sessions()
     if task["session"] in sessions:
@@ -448,10 +590,11 @@ def proceed(store: Store, task: sqlite3.Row) -> None:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
     session = open_session(command, task["title"], folder, task["workspace"] if known else "")
+    reread()
     store.continued(task["id"], session, command)
 
 
-def close(store: Store, task: sqlite3.Row) -> None:
+def close(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     """The user read the result: the session goes, the task stays in Done."""
     if task["state"] not in ENDED:
         raise HubError("this task has no result yet")
@@ -465,6 +608,7 @@ def close(store: Store, task: sqlite3.Row) -> None:
         if any(member.get("status") == "active" for member in team):
             raise HubError("an agent of this task still works, close the task when its turn ends")
         term.ctl("session", "close", "--undoable", "--target", task["session"])
+        reread()
     store.read(task["id"])
 
 
@@ -474,11 +618,11 @@ def still_asks(session: str, seen: str | None) -> None:
         raise HubError("the question changed, read the new one first")
 
 
-def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
+def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[str, Any]:
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
-        return {"task": begin(store, body)}
+        return {"task": begin(store, body, reread)}
     elif name == "track":
         type_in(store, str(body["session"]), TRACK, new=True)
     elif name == "say":
@@ -504,9 +648,9 @@ def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
     elif name == "unfinished":
         store.unfinished(int(body["task"]))
     elif name == "continue":
-        proceed(store, store.task(int(body["task"])))
+        proceed(store, store.task(int(body["task"])), reread)
     elif name == "close":
-        close(store, store.task(int(body["task"])))
+        close(store, store.task(int(body["task"])), reread)
     else:
         raise HubError(f"no action {name}")
     return {}
@@ -521,6 +665,7 @@ def server(store: Store, port: int = PORT) -> Hub:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True  # headers and body are two writes
 
         def _reply(self, status: int, body: bytes, kind: str, **headers: str) -> None:
             self.send_response(status)
@@ -534,7 +679,7 @@ def server(store: Store, port: int = PORT) -> Hub:
             self.wfile.write(body)
 
         def _json(self, status: int, value: Any) -> None:
-            self._reply(status, json.dumps(value).encode(), "application/json")
+            self._reply(status, encode(value), "application/json")
 
         def _local(self) -> bool:
             """A web page elsewhere can point a name at 127.0.0.1; its Host and Origin give it away."""
@@ -544,6 +689,37 @@ def server(store: Store, port: int = PORT) -> Hub:
             return self.headers.get("Host") in hosts and (
                 origin is None or origin in tuple(f"http://{host}" for host in hosts)
             )
+
+        def _stream(self) -> None:
+            """Says at once that the state changed. A ping tells the page that the server still works."""
+            # An image or a script of another site sends no Origin, but it cannot ask for a stream.
+            wanted = "text/event-stream" in self.headers.get("Accept", "")
+            if not wanted or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self._json(403, {"error": "not from the hub page"})
+            if not view.streams.acquire(blocking=False):
+                return self._json(503, {"error": "too many open pages"})
+            try:
+                self.connection.settimeout(10)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                sent, tag, pinged = "", view.current()[0], time.time()
+                # The browser sends nothing more: something to read means that it closed the connection.
+                while not select.select([self.connection], [], [], 0)[0]:
+                    if tag != sent:
+                        self.wfile.write(f"retry: 1000\ndata: {tag}\n\n".encode())
+                        sent = tag
+                    elif time.time() - pinged >= PING:
+                        self.wfile.write(b"event: ping\ndata: -\n\n")
+                        pinged = time.time()
+                    tag = view.wait(sent, 1)
+            except OSError:
+                pass  # the page is gone
+            finally:
+                view.streams.release()
 
         def do_GET(self) -> None:
             if not self._local():
@@ -558,12 +734,14 @@ def server(store: Store, port: int = PORT) -> Hub:
                     Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; "
                     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
                 )
+            if self.path == "/api/events":
+                return self._stream()
             address = urlsplit(self.path)
             try:
                 if address.path == "/api/version":  # also when an update deleted the files of the page
                     value: Any = {"agent-hub": version}
                 elif address.path == "/api/state":
-                    value = view.state()
+                    return self._tagged(*view.current()[:2])
                 elif address.path in ("/api/tasks", "/api/done"):
                     query = {key: values[0] for key, values in parse_qs(address.query).items()}
                     value = (view.done if address.path == "/api/done" else view.listed)(**query)
@@ -575,8 +753,10 @@ def server(store: Store, port: int = PORT) -> Hub:
                 return self._json(409, {"error": str(error)})
             except (TypeError, ValueError) as error:
                 return self._json(400, {"error": f"bad request: {error}"})
-            body = json.dumps(value).encode()
-            tag = f'"{hashlib.sha1(body).hexdigest()}"'
+            body = encode(value)
+            self._tagged(etag(body), body)
+
+        def _tagged(self, tag: str, body: bytes) -> None:
             if self.headers.get("If-None-Match") == tag:
                 return self._reply(304, b"", "application/json", ETag=tag)
             self._reply(200, body, "application/json", ETag=tag)
@@ -587,10 +767,16 @@ def server(store: Store, port: int = PORT) -> Hub:
             # A form on another site cannot send this content type without asking first.
             if not self._local() or self.headers.get("Content-Type") != "application/json":
                 return self._json(403, {"error": "not from the hub page"})
+            name = self.path.removeprefix("/api/")
             try:
-                with view.lock:
-                    done = act(store, self.path.removeprefix("/api/"), json.loads(body))
-                    view.tree = (0, *view.tree[1:])
+                asked = json.loads(body)
+                # A connection for each request: a slow agterm must not hold the connection of the snapshot.
+                with view.acting if name in TERMINAL else nullcontext(), closing(Store(store.path)) as own:
+                    done = act(own, name, asked, view.read_tree)
+                if name in TERMINAL:
+                    view.read_tree()
+                view.stale = True
+                view.current()  # the page asks next, and it must see what this action did
             except (HubError, term.TerminalError) as error:
                 return self._json(409, {"error": str(error)})
             except (KeyError, TypeError, ValueError) as error:
