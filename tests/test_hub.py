@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_hub import __version__, brief, cli, config, doctor, hooks, log, term, trace
+from agent_hub import __version__, brief, cli, config, doctor, hooks, log, phone, term, trace
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.server import Hub, View, server
@@ -462,6 +462,7 @@ def agterm(monkeypatch):
     sessions = {"S1": node("S1", "blocked"), "S9": node("S9", "blocked"), "S8": node("S8", "active")}
     monkeypatch.setattr(term, "sessions", lambda: dict(sessions))
     monkeypatch.setattr(term, "screen", lambda session: STATUS_LINE.format(mark="❓", typed=""))
+    monkeypatch.setattr(phone, "paired", lambda: False)
     return sessions
 
 
@@ -1043,6 +1044,38 @@ def test_doctor_prints_only_what_differs(store, task, agterm, monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize(
+    "rules, opens, added",
+    [
+        ("allowtcpforwarding yes\npermitopen any", True, ""),
+        # The key of the phone allows each port, but the server closes all of them.
+        (
+            "disableforwarding yes\nallowtcpforwarding yes\npermitopen any",
+            False,
+            "AllowTcpForwarding local PermitOpen localhost:* 127.0.0.1:* [::1]:* AllowStreamLocalForwarding no",
+        ),
+        # One port is not sufficient: the hub and other pages can use a different one.
+        (
+            "allowtcpforwarding local\npermitopen 127.0.0.1:7431",
+            False,
+            "PermitOpen localhost:* 127.0.0.1:* [::1]:*",
+        ),
+        (
+            "allowtcpforwarding remote\npermitopen db.lan:5432",
+            False,
+            "AllowTcpForwarding yes PermitOpen localhost:* 127.0.0.1:* [::1]:* db.lan:5432",
+        ),
+    ],
+    ids=["default", "closed", "one-port", "keeps-others"],
+)
+def test_the_phone_gets_each_localhost_port_and_nothing_more(rules, opens, added):
+    rules = {name: values.split() for name, _, values in (line.partition(" ") for line in rules.splitlines())}
+    assert phone.opens(rules) is opens
+    if added:
+        assert added in " ".join(phone.block(rules).split())
+        assert "PermitOpen any" not in phone.block(rules)
+
+
+@pytest.mark.parametrize(
     "then, end",
     [
         (lambda store, task: log.write("answer.typed", task=task, msg=2), "ends at typed: no turn followed"),
@@ -1054,6 +1087,7 @@ def test_doctor_prints_only_what_differs(store, task, agterm, monkeypatch, tmp_p
 )
 def test_trace_names_the_step_where_an_answer_stops(store, task, monkeypatch, then, end):
     need(store)
+    time.sleep(0.002)  # the log rounds to 1 ms: a question in the same one looks like a turn after the answer
     store.listen("conv-1", 10)
     store.answer(task, store.task(task)["question"], "Yes")
     monkeypatch.setattr(os, "getpid", lambda: 99999999)  # the hook that took it is gone

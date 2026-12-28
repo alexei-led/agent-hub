@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent_hub import __version__, config, log, term, trace
+from agent_hub import __version__, config, log, phone, term, trace
 from agent_hub.install import COMMAND, EVENTS
 from agent_hub.store import AUTOPILOT, ENDED, HubError, Store, database
 
@@ -86,6 +86,7 @@ class Doctor:
         self.installation(accounts)
         self.agterm()
         self.server(store)
+        self.iphone()
         self.log_faults()
         numbers = []
         if store:
@@ -262,6 +263,21 @@ class Doctor:
                 f"{calls} slow or failed calls in a day: {', '.join(f'{name}' for name, _ in most)}",
                 f"grep '\"agterm\\.' {trace.short(log.home() / 'log')}/*.jsonl",
                 "term.py ctl()",
+            )
+
+    def iphone(self) -> None:
+        try:
+            closed = phone.paired() and not phone.opens(phone.policy(phone.server().argv))
+            actual = "the SSH server refuses to forward to some or all localhost ports"
+        except HubError as error:
+            closed, actual = True, str(error)
+        if closed:
+            self.add(
+                "phone.closed",
+                "a paired iPhone can open the page",
+                actual,
+                "agent-hub phone",
+                "phone.py; agent-hub phone --allow corrects the SSH server",
             )
 
     def server(self, store: Store | None) -> None:
