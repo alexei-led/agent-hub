@@ -76,7 +76,14 @@ stateDiagram-v2
 
 When a turn ends without a reason, the hub first asks the agent one time. Then it shows you the last words of the agent.
 
-"Drop task" on the page ends a task from each state. Its state becomes `failed`.
+On the page, you can end a task from each state: "Drop task" makes it `failed`, "Mark as done" makes it `done`.
+
+The hub does not end a task, because a wrong guess would hide work. It calculates the hint "Looks finished" for an open task when the agent does not work and asks nothing, and one of these is true:
+
+- All pull requests in its links are merged, and its plan has no open step.
+- All steps of its plan are done, and its session is closed.
+
+Each `agent-hub` command of the agent records the folder and the branch in which it runs. For a result, a thread of the server reads git at these places and never writes. After a squash merge, git says that the commits are not merged. The state of the pull request is then the correct one.
 
 ## A session starts
 
@@ -104,6 +111,7 @@ If the worktree of a continued task is gone, the session starts in the main chec
 erDiagram
   TASK ||--o{ MESSAGE : has
   TASK ||--o{ CHANGE : "has, for the strip"
+  TASK ||--o{ PLACE : "left work in"
   PANE ||--o| TASK : "shows, by conversation"
   TASK {
     int id
@@ -125,6 +133,10 @@ erDiagram
     text kind
     json decisions "question, context, answers"
     real delivered "empty: not read"
+  }
+  PLACE {
+    text folder
+    text branch
   }
   PANE {
     text pane "address in agterm"
@@ -160,6 +172,7 @@ There is one database. `space` divides the tasks into personal and work tasks.
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
 | The session closes | The task moves to "Needs you". You can continue it. |
 | agterm does not answer | The page shows the error and the last known sessions. |
+| `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
 | `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |
 
 ## Security limits

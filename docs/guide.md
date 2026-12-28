@@ -10,30 +10,35 @@ The left side is the list of tasks. The right side is one task, with all that yo
 
 1. The goal of the task, for the time when you do not remember it
 2. The decisions, each with a context, the answers and a recommendation
-3. The work since your last answer, the steps, and the files that are not committed
+3. The work since your last answer, the plan, the links and the time
 
 The page stays on the task after your answer. You select when to go to the next one. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
 
 | List | Contents |
 |---|---|
-| Needs you | The longest wait is first |
-| Name of a workspace | Tasks of one agterm workspace that continue without you |
-| Sessions without a task | Claude Code and Pi sessions that you can [track](#track-a-session-that-already-runs) |
-| Done | The last 50 finished tasks |
+| Autopilot | Questions that [autopilot](#autopilot) answers now, and its answers of the last hour |
+| Needs you | Questions and stops. The longest wait is first |
+| Results to read | [Finished tasks](#the-end-of-a-task) that you did not move to Done |
+| At work | Tasks that continue without you, by agterm workspace |
+| Other sessions | Claude Code and Pi sessions without a task that you can [track](#track-a-session-that-already-runs) |
 
-In the strip, blue is work, orange is your time, stripes are a wait for someone else.
+The colored word in each row says what the task is: a decision, a permission, a stop, a result. Orange means that you must act.
+
+In the time strip, blue is work, orange is the wait for you now, gray is a wait for you before, stripes are a wait for someone else.
 
 | Key | Action |
 |---|---|
 | `1` to `9` | Select this answer |
 | `Enter` | Send the answers, then go to the next task that needs you |
+| `u` | Take the answer back |
 | `r` `e` | Write to the agent, or ask for a simpler question |
 | `j` `k` | Go to the next or previous task |
 | `a` | Start or stop autopilot for this task |
-| `o` | Open the terminal |
+| `o` | Show the terminal |
 | `/` | Find a task |
 | `n` | Write a new task |
 | `d` | Show finished tasks |
+| `?` | Show all keys |
 
 You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. To speak a text, use the dictation of the Mac or the iPhone.
 
@@ -48,7 +53,7 @@ flowchart LR
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
 ```
 
-Push "New task" or the key `n`. Write what must be done in plain text. The page reads the text and fills the fields. You can change each field before you start.
+Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it. A field that you changed is bold.
 
 | Field | How the page fills it |
 |---|---|
@@ -58,7 +63,7 @@ Push "New task" or the key `n`. Write what must be done in plain text. The page 
 | Agent | The agent that you used last for this account. For a private repository, only agents of its account |
 | agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
 
-The line above "Start" says what will happen.
+The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft.
 
 ### A team
 
@@ -68,7 +73,7 @@ To start a team in a session that already runs, tell its agent: "Work as a team,
 
 ## Track a session that already runs
 
-You do not have to start an agent again, also when it has worked for days. Select the session in "Sessions without a task" and push "Track this session".
+You do not have to start an agent again, also when it has worked for days. Select the session in "Other sessions" and push "Track this session".
 
 ```mermaid
 flowchart LR
@@ -84,6 +89,29 @@ flowchart LR
 - The request is not an approval. It tells the agent not to merge, push, delete or start new work.
 - Do not track the workers of a team. Their lead reports.
 - You can also answer the question of a session without a task on the page, and not track it.
+
+## The end of a task
+
+```mermaid
+flowchart LR
+  work[Agent works]:::core --> clean[Agent cleans git and<br/>hands in the result]:::core --> read[Results to read]:::up
+  work -->|only looks finished| hint[Hint from the hub]:::stay
+  hint -->|you ask for the result| clean
+  hint -->|you mark it as done| read
+  read -->|Move to Done| done[Done]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef stay  fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+Only the agent or you end a task. If a task is open but looks finished, the page says "Looks finished" and why: all its pull requests are merged, or all steps of its plan are done and its session is closed. "Not finished" hides the hint until the agent reports again. To know the state of a pull request, the hub asks GitHub with `gh`, at most every 10 minutes. Without `gh`, there is no such hint.
+
+A result shows what the agent left in git: files that are not committed, commits that are not pushed, a worktree or a branch that is not removed. The hub only reads git. "Ask the agent to clean up" sends the agent back to work. The agent asks you before it discards work.
+
+"Move to Done" closes the session of the agent and its companions. You can undo this in agterm for a short time. The hub refuses it while one of them works. "Move 3 clean to Done" does this for all results that left nothing in git.
+
+The view "Done" shows the finished tasks by date, with the newest first. Select a project, or only the failed and dropped tasks. All that was said stays.
 
 ## Notifications
 

@@ -273,7 +273,7 @@ def run(args: argparse.Namespace) -> int:
         store.finish(agent, args.result, args.good)
         print("handed in")
     # The result shows what is left in git at these places.
-    folder = config.git(os.getcwd(), "rev-parse", "--show-toplevel")
+    folder = config.git(".", "rev-parse", "--show-toplevel")  # the agent can stand in a removed worktree
     if folder:
         branch = config.git(folder, "branch", "--show-current")
         store.works_in(agent.conversation, config.checkout(folder), folder, branch)
