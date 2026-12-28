@@ -588,7 +588,7 @@ def test_the_user_can_track_a_session_that_already_runs(
     agterm["S7"] = session
     monkeypatch.setattr(term, "screen", lambda _: "")
     typed = []
-    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or free)
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or ("" if free else "draft"))
     if known:
         store.register(Agent("pi", "S7", "P7", "conv-7"))
     listed = [s for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"]
@@ -600,7 +600,7 @@ def test_the_user_can_track_a_session_that_already_runs(
 def test_the_user_can_answer_a_session_without_a_task(hub, agterm, monkeypatch):
     agterm["S7"] = runs("claude")
     typed = []
-    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or True)
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or "")
     seen = next(
         s["text"] for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"
     )

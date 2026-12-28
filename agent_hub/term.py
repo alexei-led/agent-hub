@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from agent_hub import log
+
 BUNDLED = "/Applications/agterm.app/Contents/MacOS/agtermctl"
 CHROME = re.compile(r"^[✻✽✶✳✢·*] .+ for \d+")
 # A command such as /reload-plugins does not answer the question above it.
@@ -41,6 +43,8 @@ def events() -> subprocess.Popen[str]:
 
 
 def ctl(*args: str, text: str | None = None) -> str:
+    # For the log, only the words of the command: its other arguments can have text.
+    call, started = ".".join(args[: 2 if args[0] == "session" else 1]), time.time()
     try:
         done = subprocess.run(
             command(*args),
@@ -51,8 +55,12 @@ def ctl(*args: str, text: str | None = None) -> str:
             timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
+        log.write("agterm.error", type(error).__name__, call=call, every=60)
         raise TerminalError(str(error)) from error
+    if (spent := time.time() - started) > 1:
+        log.write("agterm.slow", call=call, ms=int(spent * 1000), every=60)
     if done.returncode:
+        log.write("agterm.error", "exit", call=call, code=done.returncode, every=60)
         raise TerminalError(done.stderr.strip() or f"agtermctl exited {done.returncode}")
     return done.stdout
 
@@ -145,8 +153,8 @@ def dialog(text: str) -> str:
     return "\n".join(shown[:choice][-20:]) or "The terminal is empty."
 
 
-def enter(session: str, pane: str, message: str, tries: int = 100) -> bool:
-    """Type the message into Claude Code and send it. False when the input is not free.
+def enter(session: str, pane: str, message: str, tries: int = 100) -> str:
+    """Type the message into Claude Code and send it. Returns why it could not, or nothing.
 
     Claude Code tells the agent that text from a hook is not from the user, thus no approval.
     """
@@ -168,9 +176,9 @@ def enter(session: str, pane: str, message: str, tries: int = 100) -> bool:
     # A draft, a dialog and the normal mode of vim differ from a free input only in what a key does.
     # The grey example in a free input looks like a draft.
     keys(first[0])
-    if until(lambda now: now != before, 10) != first[0]:
+    if (now := until(lambda now: now != before, 10)) != first[0]:
         keys(DELETE)
-        return False
+        return "dialog" if before is None else "no_echo" if now == before else "draft"
     keys(first[1:])
     for line in lines:
         keys(" \\")
@@ -178,7 +186,16 @@ def enter(session: str, pane: str, message: str, tries: int = 100) -> bool:
         keys(line or " ")
     keys(" ")  # closes the list of files that a word with @ opens
     keys("\n")
-    return True
+    return ""
+
+
+def keep(session: str, pane: str, task: int) -> str:
+    """Keep the screen of a terminal in which typing failed. Returns the name of the file, or nothing."""
+    try:
+        text = ctl("session", "text", "--lines", "60", "--target", session, "--pane-id", pane)
+    except TerminalError:
+        return ""
+    return log.keep_screen(text, task)
 
 
 def mark_blocked(session: str) -> None:

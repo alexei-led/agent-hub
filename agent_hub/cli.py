@@ -13,7 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from agent_hub import __version__, brief, config, hooks, term
+from agent_hub import __version__, brief, config, hooks, log, term
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store
@@ -108,8 +108,21 @@ def follow_updates(hub: Hub, port: int) -> None:
     while not updated():
         time.sleep(2)
     with hub.view.acting:  # no action of the user in agterm is half done
+        log.write("server.updating")
         hub.view.stop()
         os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
+
+
+def log_thread_faults() -> None:
+    """A thread of the server that dies says so only in a terminal that nobody reads."""
+    print_it = threading.excepthook
+
+    def hook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_value:
+            log.failed("server.error", args.exc_value)
+        print_it(args)
+
+    threading.excepthook = hook
 
 
 def open_hub() -> None:
@@ -215,6 +228,8 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "serve":
         print(f"agent-hub on http://127.0.0.1:{args.port}/")
         hub = server(store, args.port)
+        log.write("server.started", port=args.port)
+        log_thread_faults()
         hub.view.start()
         threading.Thread(target=follow_updates, args=(hub, args.port), daemon=True).start()
         hub.serve_forever()
@@ -280,10 +295,19 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    args = parser().parse_args()
+    log.by = {"serve": "server", "claude-hook": "hook", "pi-hook": "hook", "on-status": "status"}.get(
+        args.command, "command"
+    )
     try:
-        return run(parser().parse_args())
+        return run(args)
     except (HubError, term.TerminalError) as error:
+        what = "command.refused" if isinstance(error, HubError) else "command.error"
+        log.failed(what, error, call=args.command)
         print(f"agent-hub: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
+    except Exception as error:
+        log.failed("command.error", error, call=args.command)
+        raise
