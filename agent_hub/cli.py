@@ -107,7 +107,8 @@ def follow_updates(hub: Hub, port: int) -> None:
     """Become the server of an installed update. The process stays, so agterm keeps the session and its page."""
     while not updated():
         time.sleep(2)
-    with hub.view.lock:  # no action of the user is half done
+    with hub.view.acting:  # no action of the user in agterm is half done
+        hub.view.stop()
         os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
 
 
@@ -214,7 +215,7 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "serve":
         print(f"agent-hub on http://127.0.0.1:{args.port}/")
         hub = server(store, args.port)
-        threading.Thread(target=hub.view.watch, daemon=True).start()
+        hub.view.start()
         threading.Thread(target=follow_updates, args=(hub, args.port), daemon=True).start()
         hub.serve_forever()
     if args.command == "peers":
@@ -270,6 +271,11 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "finish":
         store.finish(agent, args.result, args.good)
         print("handed in")
+    # The result shows what is left in git at these places. The agent can stand in a removed worktree.
+    task, folder = store.current(agent.conversation), config.git(".", "rev-parse", "--show-toplevel")
+    if task and folder:
+        branch = config.git(folder, "branch", "--show-current")
+        store.works_in(task["id"], config.checkout(folder), folder, branch)
     return 0
 
 

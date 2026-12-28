@@ -6,7 +6,7 @@ One page for all the tasks of your coding agents. You start tasks, answer questi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/page-dark.png">
-  <img src="docs/page-light.png" alt="The list of tasks, and one task with its goal, two decisions, answers and recommendations">
+  <img src="docs/page-light.png" alt="The list of tasks, and one task with its goal, its decisions, answers and recommendations">
 </picture>
 
 It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac only.
@@ -22,7 +22,7 @@ It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac
 
 2. In each open Pi session, type `/reload`. Claude Code sessions find the hub at their next turn.
 3. Type `agent-hub open`. The page opens in agterm.
-4. Type a new task at the bottom of the page. For an agent that already works, select its session in the list and push "Track this session".
+4. Push "New task" or the key `n` and write what must be done. For an agent that already works, select its session in the list and push "Track this session".
 
 `agent-hub install` adds hooks to Claude Code, an extension to Pi, and a skill for the agents. It makes a copy of each settings file before it changes the file.
 

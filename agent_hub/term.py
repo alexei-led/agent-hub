@@ -24,12 +24,26 @@ class TerminalError(Exception):
     """agterm refused or cannot be reached."""
 
 
-def ctl(*args: str, text: str | None = None) -> str:
-    command = os.environ.get("AGTERMCTL") or shutil.which("agtermctl") or BUNDLED
+def command(*args: str) -> list[str]:
+    path = os.environ.get("AGTERMCTL") or shutil.which("agtermctl") or BUNDLED
     socket = os.environ.get("AGT_SOCKET") or os.environ.get("AGTERM_SOCKET")
+    return [path, *args, *(["--socket", socket] if socket else [])]
+
+
+def events() -> subprocess.Popen[str]:
+    """One line of JSON for each change in agterm, until agterm goes."""
+    try:
+        return subprocess.Popen(
+            command("events", "--json"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+        )
+    except OSError as error:
+        raise TerminalError(str(error)) from error
+
+
+def ctl(*args: str, text: str | None = None) -> str:
     try:
         done = subprocess.run(
-            [command, *args, *(["--socket", socket] if socket else [])],
+            command(*args),
             check=False,
             capture_output=True,
             input=text,

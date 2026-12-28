@@ -85,14 +85,19 @@ class Config:
         return self.launch.get(base)
 
 
-def git(project: str, *args: str) -> str:
+def ask_git(project: str, *args: str) -> str | None:
+    """None if git failed: that is not the same as an empty answer."""
     try:
         done = subprocess.run(
             ["git", "-C", project, *args], check=False, capture_output=True, text=True, timeout=5
         )
     except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def git(project: str, *args: str) -> str:
+    return ask_git(project, *args) or ""
 
 
 def checkout(project: str) -> str:
@@ -101,11 +106,49 @@ def checkout(project: str) -> str:
     return str(Path(common).parent) if common.endswith("/.git") else project
 
 
-def unsaved(project: str) -> int | None:
-    """Files that are not committed, or None when the folder is no repository."""
-    if not git(project, "rev-parse", "--git-dir"):
-        return None
-    return len(git(project, "status", "--porcelain").splitlines())
+def left(checkout: str, folder: str, branch: str, merged: bool) -> list[tuple[str, bool]]:
+    """What an agent left in git: a text for the user, and if this is in order. It only reads.
+
+    merged: the pull requests are merged. After a squash, git alone does not see that.
+    """
+    side, there = folder != checkout, Path(folder).is_dir()
+    name = "/".join(Path(folder).parts[-2:]) if side else Path(folder).name
+    if not git(folder if there else checkout, "rev-parse", "--git-dir"):
+        return []  # no repository
+
+    def many(number: int | str, what: str) -> str:
+        return f"{number} {what}{'' if str(number) == '1' else 's'}"
+
+    facts: list[tuple[str, bool]] = []
+    if there:
+        status = ask_git(folder, "status", "--porcelain")
+        if status is None:
+            facts.append((f"git does not answer in {name}", False))
+        elif status:
+            facts.append((f"{many(len(status.splitlines()), 'file')} not committed in {name}", False))
+        else:
+            facts.append((f"No uncommitted files in {name}", True))
+    elif side:
+        facts.append((f"Worktree {name} is removed", True))
+    main = git(checkout, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or next(
+        (name for name in ("main", "master") if git(checkout, "rev-parse", "--verify", "--quiet", name)), ""
+    )
+    if not branch or branch == main.split("/", 1)[-1]:
+        if there and git(checkout, "remote"):
+            new = ask_git(folder, "rev-list", "--count", "HEAD", "--not", "--remotes")
+            if new != "0":
+                facts.append((f"{many(new or 'Some', 'commit')} in {name} not pushed", False))
+        return facts
+    ref = f"refs/heads/{branch}"
+    known = ask_git(checkout, "for-each-ref", "--format=%(refname)", ref)
+    if known == "":
+        return [*facts, (f"Branch {branch} is removed", True)]
+    if known and (merged or main and git(checkout, "rev-list", "--count", f"{main}..{ref}") == "0"):
+        return [*facts, (f"Branch {branch} is merged, but not removed", False)]
+    new = ask_git(checkout, "rev-list", "--count", ref, "--not", "--remotes", *([main] if main else []))
+    if new == "0":
+        return [*facts, (f"Branch {branch} is pushed", True)]
+    return [*facts, (f"{many(new or 'Some', 'commit')} of {branch} not pushed", False)]
 
 
 def load() -> Config:

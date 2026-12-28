@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -109,7 +110,11 @@ def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
     store.answer(task, question, "Yes", hold=60)
     store.listen("conv-1", 10)
     assert store.claim("conv-1", 10) == ""
+    store.autopilot(task, True)
+    store.db.execute("update task set autopilot=1")  # its 10 seconds are over
     store.undo(task)
+    assert store.pick(store.task(task))[1] > time.time() + 9  # and start again
+    store.autopilot(task, False)
     assert store.task(task)["question"] == question
     store.answer(task, question, "No")
     assert "Answer: No" in store.claim("conv-1", 10)
@@ -438,9 +443,16 @@ def agterm(monkeypatch):
 
 
 @pytest.fixture
-def hub(store, agterm):
+def running(store, agterm):
     running = server(store, 0)
     threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
+    yield running
+    running.shutdown()
+    running.server_close()
+
+
+@pytest.fixture
+def hub(running):
 
     def call(method, path, body=None, **headers):
         link = http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5)
@@ -454,9 +466,92 @@ def hub(store, agterm):
         reply = link.getresponse()
         return reply.status, reply.read()
 
-    yield call
-    running.shutdown()
-    running.server_close()
+    return call
+
+
+@pytest.mark.parametrize(
+    "headers, status",
+    [
+        ({}, 200),
+        ({"Accept": "image/avif"}, 403),
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Host": "evil.example"}, 403),
+    ],
+    ids=["page", "image", "other-site", "origin", "host"],
+)
+def test_only_the_page_gets_a_stream_and_only_a_few(running, headers, status):
+    links, replies = [], []
+
+    def stream():
+        links.append(http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5))
+        links[-1].request("GET", "/api/events", headers={"Accept": "text/event-stream", **headers})
+        replies.append(links[-1].getresponse())  # a reply that is dropped closes its stream
+        if replies[-1].status != 200:
+            replies[-1].read()
+        return replies[-1].status
+
+    assert stream() == status
+    if status == 200:
+        assert [stream() for _ in range(8)][-2:] == [200, 503]
+        for reply in replies:
+            reply.close()
+
+
+def test_the_page_hears_of_a_write_from_another_process(running, store, task):
+    view = running.view
+    view.current()  # reads the screens
+    view.pool = ThreadPoolExecutor(1)  # as after start(): built only after a change
+    link = http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5)
+    link.request("GET", "/api/events", headers={"Accept": "text/event-stream"})
+    reply = link.getresponse()
+
+    def told():
+        while not (line := reply.readline()).startswith(b"data: "):
+            pass
+        return line.decode()[6:].strip()
+
+    first = told()
+    assert view.current()[0] == first
+    ask(Store(), task)  # as agent-hub need does
+    tag, _, state = view.current()
+    assert state["now"][0]["needs"] == "question" and told() == tag != first
+    link.close()
+
+
+def test_a_slow_screen_holds_nothing_back_and_an_old_one_is_not_shown(store, agterm, monkeypatch):
+    free, screen = threading.Event(), STATUS_LINE.format(mark="❓", typed="")
+    monkeypatch.setattr(term, "screen", lambda _: free.wait(5) and screen)
+    view = View(store)
+    view.pool = ThreadPoolExecutor(1)
+
+    def shown():
+        return next(s["text"] for s in view.current()[2]["sessions"] if s["session"] == "S9")
+
+    def until(text):
+        free.set()
+        for _ in range(100):
+            if text in shown():
+                return True
+            time.sleep(0.01)
+        return False
+
+    assert shown() == ""
+    assert until("delete the three")
+    free.clear()
+    agterm["S9"] = {**agterm["S9"], "statusSince": 2}  # another turn: what it asked before is gone
+    view.read_tree()
+    assert shown() == ""
+    assert until("delete the three")
+
+
+def test_the_state_has_the_messages_of_the_list_and_a_task_has_all(hub, store, task):
+    store.answer(task, None, "Do it")  # after it, an older answer of autopilot is not the last word
+    for note in ("one", "two", "three"):
+        store.stage(LEAD, "implementing", note, [])
+    listed = json.loads(hub("GET", "/api/state")[1])["now"][0]
+    assert [m["text"] for m in listed["messages"]] == ["Do it", "implementing: three"]
+    assert len(json.loads(hub("GET", f"/api/tasks?task={task}")[1])[0]["messages"]) == 4
 
 
 def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_path):
@@ -527,6 +622,115 @@ def test_a_task_that_asks_in_the_terminal_gets_its_answer_from_the_page(hub, sto
     monkeypatch.setattr(term, "screen", lambda _: PERMISSION)
     other = View(store).state()["sessions"][0]
     assert other["dialog"] and "touch a.txt" in other["text"]
+
+
+def test_results_wait_for_the_user_and_then_go_to_done(hub, store, agterm, monkeypatch):
+    closed: list[str] = []
+    monkeypatch.setattr(term, "ctl", lambda *args: closed.append(args[-1]) or "")
+    for n in range(60):
+        agent = Agent("claude", f"T{n}", f"Q{n}", f"c{n}")
+        store.register(agent)
+        store.start(agent, f"Task {n}", "/code/shop" if n % 2 else "/code/docs", [])
+        store.finish(agent, "Merged", good=n % 10 > 0)
+
+    def done(**query):
+        text = "&".join(f"{key}={value}" for key, value in query.items())
+        found = json.loads(hub("GET", f"/api/done?{text}")[1])
+        return [task["title"] for task in found["tasks"]], found["total"], found["projects"]
+
+    assert len(json.loads(hub("GET", "/api/state")[1])["now"]) == 60  # none is lost behind a limit
+    assert done() == ([], 0, [])
+    agterm["T5"] = node("T5", "completed")
+    agterm["T6"] = {**node("T6", "active"), "parent": "T5"}
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # a companion works
+    agterm["T6"]["status"] = "blocked"
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # or asks the user something
+    agterm["T6"]["status"] = "completed"
+    worker = Agent("claude", "T6", "Q6", "c6")
+    own = store.start(worker, "The own task of the companion", "/code/shop", [])
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # or has its own open task
+    store.dismiss(own)
+    agterm["T1"] = node("T1", "completed")
+    store.start(Agent("claude", "T1", "Q1", "c1"), "The next task in the same session", "/code/shop", [])
+    for number in (6, 1, 2, 3):
+        assert hub("POST", "/api/close", {"task": number})[0] == 200
+    assert closed == ["T5"]
+    titles, total, projects = done(limit=2)
+    assert (len(titles), total, sorted(projects)) == (2, 5, ["/code/docs", "/code/shop"])
+    assert set(done(project="/code/docs")[0]) == {"Task 0", "Task 2"}
+    assert done(failed=1)[0] == ["The own task of the companion", "Task 0"]
+    assert hub("GET", "/api/done?limit=x")[0] == 400
+
+
+@pytest.mark.parametrize(
+    "steps, step, pull, opened, busy, looks",
+    [
+        (2, 3, "MERGED", True, False, True),
+        (0, 0, "MERGED", True, False, True),
+        (2, 3, "OPEN", True, False, False),
+        (2, 2, "MERGED", True, False, False),
+        (2, 3, "MERGED", True, True, False),
+        (2, 3, "OPEN", False, True, True),
+        (0, 0, "", False, False, False),
+    ],
+    ids=["merged", "no-plan", "open-pull", "open-step", "works", "closed-session", "closed-without-plan"],
+)
+def test_the_hub_says_that_a_task_looks_finished(store, task, agterm, steps, step, pull, opened, busy, looks):
+    link = "https://github.com/me/app/pull/7"
+    if pull:
+        store.stage(LEAD, "finalizing", "", [link])
+    if steps:
+        store.plan(LEAD, step, ["fix", "merge"])
+    store.wait(LEAD, "the deployment")
+    if not busy:
+        store.listen("conv-1", 10)
+    agterm["S1"]["status"] = "completed"
+    if not opened:
+        del agterm["S1"]
+    view = View(store)
+    view.pulls = {link: (0, pull)}
+    assert bool(view.state()["now"][0]["finished"]) is looks
+    if looks:
+        store.unfinished(task)
+        assert not view.state()["now"][0]["finished"]
+        store.wait(LEAD, "a review")
+        assert view.state()["now"][0]["finished"]
+        store.dismiss(task, done=True)
+        assert view.state()["now"][0]["needs"] == "result"
+
+
+def test_the_result_shows_what_is_left_in_git(tmp_path):
+    main, side = tmp_path / "shop", tmp_path / "shop.worktrees/fix"
+
+    def git(*args, folder=main):
+        who = ("-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", "-C", folder, *who, *args], check=True, capture_output=True)
+
+    main.mkdir()
+    git("init", "-b", "main")
+    git("commit", "--allow-empty", "-m", "first")
+    git("worktree", "add", "-b", "fix", str(side))
+    (side / "a").write_text("a")
+
+    def left(merged=False):
+        return config.left(str(main), str(side), "fix", merged)
+
+    assert ("1 file not committed in shop.worktrees/fix", False) in left()
+    git("add", ".", folder=side)
+    git("commit", "-m", "second", folder=side)
+    assert left() == [
+        ("No uncommitted files in shop.worktrees/fix", True),
+        ("1 commit of fix not pushed", False),
+    ]
+    assert left(merged=True)[1] == ("Branch fix is merged, but not removed", False)
+    git("remote", "add", "origin", str(tmp_path / "nowhere"))
+    assert config.left(str(main), str(main), "main", False)[1] == ("1 commit in shop not pushed", False)
+    (main / ".git/index").write_text("broken")
+    assert config.left(str(main), str(main), "main", False)[0] == ("git does not answer in shop", False)
+    (main / ".git/index").unlink()
+    git("worktree", "remove", str(side))
+    git("branch", "-D", "fix")
+    assert left() == [("Worktree shop.worktrees/fix is removed", True), ("Branch fix is removed", True)]
 
 
 def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
@@ -692,7 +896,8 @@ def test_an_update_with_homebrew_keeps_the_installation(tmp_path):
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     command = [sys.executable, opt / "libexec/bin/agent-hub", "serve", "--port", str(port)]
-    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": ""}
+    # Without agtermctl and gh the server reads nothing of the user.
+    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": "", "AGTERMCTL": "/usr/bin/false"}
     running = subprocess.Popen(
         command, env={**env, **home}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )

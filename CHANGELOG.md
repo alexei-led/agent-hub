@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 (2026-12-28)
+
+- A new page: groups for autopilot, your decisions, results and work at the left, one task with its plan and history at the right. A colored word in each row says what the task is.
+- A new task opens above the page with the key `n`. Write the text, and change a field only if the guess is wrong. The draft stays when you close it.
+- Finished tasks have dates, a project filter and a filter for failed tasks. The list shows 50 and loads older ones when you ask.
+- All results that you did not read stay on the page. Before, a result could disappear behind 50 newer ones.
+- A result shows what the agent left in git, and one push asks the agent to clean up. Agents now clean git before they hand in a result.
+- "Move to Done" also closes the companions of a team. One push moves all results that left nothing in git.
+- A task that looks finished, for example with a merged pull request, says so. You ask for the result, mark it as done, or hide the hint.
+- With several decisions, the answered ones fold, and one push selects all recommended answers.
+- If you start to write or select an answer, autopilot stops for this task. After "Undo", its 10 seconds start again.
+- `u` takes an answer back. `?` shows all keys.
+- If the server stops, the page says so on all views and shows how old its data is.
+- The page shows a change at once: a report of an agent in less than 0.1 s, a change in agterm usually in less than 0.3 s. Before, it took 1 to 2 seconds. The page asks nothing while nothing changes.
+- A slow agterm does not stop the page any more.
+
 ## 0.2.1 (2026-12-28)
 
 - You answer a question from the terminal in place. "Open the terminal" stays only for a permission prompt, a login or a different dialog, and the page shows its text.

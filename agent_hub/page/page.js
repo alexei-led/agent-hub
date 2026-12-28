@@ -9,25 +9,35 @@ const el = (tag, set, ...inside) => {
   node.append(...inside.flat(3).filter((part) => part != null && part !== false && part !== ""));
   return node;
 };
+const button = (cls, run, ...inside) => el("button", { type: "button", class: cls, onclick: run }, ...inside);
+const kbd = (name) => el("kbd", null, name);
 const saved = (name, value) =>
   value === undefined ? localStorage.getItem(name) || "" : localStorage.setItem(name, value);
 const narrow = matchMedia("(max-width: 820px)");
+const NOTHING = { tasks: [], total: 0, projects: [] };
 let state = { now: [], sessions: [], trouble: "", spaces: [] },
   tag = "",
-  tab = "now",
+  loaded = 0, // when the server answered
+  lost = false,
+  renewed = false;
+let tab = "now",
   space = saved("space"),
   find = "",
-  done = [],
-  other = [];
+  limit = 50,
+  project = "",
+  failed = false,
+  rows = NOTHING, // the results of a search, or the finished tasks
+  other = [], // the selected task with all its messages
+  got = "";
 let chosen = location.hash.slice(1),
   shown = null,
   sent = null,
+  dropping = "", // the task that the second click drops
   picks = {},
+  current = 0, // the decision that the keys select in
+  asking = "", // the question of "picks" and "current"
   drawn = ["", ""],
-  noteTimer,
-  setup = null,
-  renewed = false,
-  touched = new Set(); // fields of a new task that the user changed
+  noteTimer;
 const drafts = JSON.parse(saved("drafts") || "{}");
 
 const clock = (at) =>
@@ -35,28 +45,45 @@ const clock = (at) =>
 const span = (s) => {
   const m = Math.max(0, Math.round(s / 60));
   return m < 1
-    ? "now"
+    ? "<1 min"
     : m < 60
       ? `${m} min`
       : m < 1440
-        ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`
+        ? `${Math.floor(m / 60)} h`
         : `${Math.floor(m / 1440)} d`;
 };
+const now = () => Date.now() / 1000;
 const day = (at) => new Date(at * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
-const ago = (at) => (at ? span(Date.now() / 1000 - at) : "");
+const ago = (at) => (at ? span(now() - at) : "");
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const title = (word) => word[0].toUpperCase() + word.slice(1);
+const PULL = /https:\/\/github\.com\/[^/\s]+\/([^/\s]+)\/pull\/(\d+)/g;
+const oneLine = (text) =>
+  (text || "")
+    .replace(/\*\*|`/g, "")
+    .replace(PULL, "$1 #$2")
+    .split("\n")[0];
+
+// What a task is.
 const key = (x) => (x.id ? `t${x.id}` : `s${x.session}`);
-const mine = (x, to = space) => !to || !x.space || x.space === to; // an unknown owner shows everywhere: no question stays hidden
-const stops = (t) => t.needs && !t.pick; // autopilot answers the others
-const waits = (to) =>
-  [...state.now, ...state.sessions]
-    .filter(stops)
-    .filter((x) => mine(x, to))
-    .sort((a, b) => a.since - b.since);
-const soon = () => state.now.filter((t) => t.pick && mine(t)); // autopilot answers in some seconds
-const works = () => state.now.filter((t) => !stops(t) && !t.pick && mine(t));
-// Text that tick() keeps up to date: "Autopilot answers in 7 s".
-const countdown = (x, text) => el("span", { "data-at": x.pick[1], "data-text": text }, text);
+const mine = (x) => !space || !x.space || x.space === space; // an unknown owner shows everywhere: no question stays hidden
+const ended = (x) => x.state === "done" || x.state === "failed";
+const stops = (x) => x.needs && !x.pick; // autopilot answers the others
+const looksFinished = (x) => x.finished?.length > 0;
+const who = (x) =>
+  x.kind
+    ? `${title(x.kind)} ${x.router.replace(/^router\//, "") || x.account}${x.helpers ? ` +${x.helpers}` : ""}`
+    : x.agent
+      ? title(x.agent)
+      : "";
+const where = (x) => [x.repos.join(", "), who(x)].filter(Boolean).join(" · ");
+const dropped = (x) => x.note === "You dropped this task.";
+// Autopilot gave the last answer, and the agent works with it.
+function decided(x) {
+  if (!x.id || x.needs || ended(x)) return null;
+  const last = x.messages?.findLast((m) => m.author === "user");
+  return last?.kind === "autopilot" ? last : null;
+}
 const ONLY_USER = {
   deletion: "data is lost for good",
   cost: "it costs money",
@@ -65,37 +92,70 @@ const ONLY_USER = {
 };
 const held = (x) =>
   x.autopilot && x.question && !x.pick
-    ? `Autopilot leaves this one to you: ${
-        x.question.guarded
-          ? ONLY_USER[x.question.guarded] || "the agent marked it for you"
-          : "not every decision has a recommendation"
-      }.`
+    ? x.question.guarded
+      ? `The reason: ${ONLY_USER[x.question.guarded] || "the agent marked it for you"}.`
+      : "Not every decision has a recommendation."
     : "";
-const oneLine = (text) => text.replace(/\n\s*/g, " ");
-const piloted = (x) => (x.messages || []).filter((m) => m.kind === "autopilot");
-const loose = () => state.sessions.filter((x) => !x.needs && mine(x)); // agents without a task
-const who = (x) =>
-  x.kind
-    ? x.kind[0].toUpperCase() +
-      x.kind.slice(1) +
-      " " +
-      (x.router.replace(/^router\//, "") || x.account) +
-      (x.helpers ? ` +${x.helpers}` : "")
-    : "";
-const everything = () => [...state.now, ...state.sessions, ...done, ...other];
-const ended = (x) => x.state === "done" || x.state === "failed";
-const listed = () => tab === "done" || find; // results of a search, or finished tasks
-const order = () =>
-  listed()
-    ? done.filter((x) => mine(x))
-    : [...soon(), ...waits(space), ...groups().flatMap((g) => g[1]), ...loose()];
+const screenLines = (x) => (x.text || "").split("\n").filter((l) => l.trim() && !l.startsWith("①"));
+const screenQuestion = (x) =>
+  x.dialog ? screenLines(x).findLast((l) => l.endsWith("?")) : screenLines(x).at(-1);
+// A dialog takes no text, and a new session has no agent that reads it.
+const inTerminal = (x) => x.dialog || (x.id && !x.conversation);
+function kind(x) {
+  if (x.needs === "question") {
+    const n = x.question.decisions.length;
+    return x.pick ? "Autopilot" : n > 1 ? `${n} decisions` : "Decision";
+  }
+  if (x.needs === "terminal")
+    return !inTerminal(x)
+      ? "Question"
+      : /\b(proceed|allow|permission|approve)\b/i.test(x.text)
+        ? "Permission"
+        : "Terminal";
+  if (x.needs === "review") return "Review";
+  if (ended(x)) return dropped(x) ? "Dropped" : x.state === "failed" ? "Failed" : x.needs ? "Result" : "Done";
+  if (looksFinished(x)) return "Looks finished";
+  if (x.needs) return x.needs === "closed" ? "Session closed" : "Stopped";
+  if (decided(x)) return "Autopilot answered";
+  if (x.state === "waiting") return "Waiting";
+  return x.id || x.busy ? "Working" : "Idle";
+}
+
+// The list.
+const fresh = (x) => decided(x) && now() - decided(x).at < 3600;
+function groups() {
+  const all = [...state.now, ...state.sessions].filter(mine),
+    oldest = (a, b) => a.since - b.since,
+    work = all.filter((x) => x.id && !x.needs && !fresh(x)),
+    places = work.map((x) => x.effort).filter((name, i, names) => name && names.indexOf(name) !== i);
+  for (const x of work) x.place = places.includes(x.effort) ? x.effort : "";
+  return [
+    ["pilot", "Autopilot", [...all.filter((x) => x.pick), ...all.filter(fresh)]],
+    ["call", "Needs you", all.filter((x) => stops(x) && x.needs !== "result").sort(oldest)],
+    ["results", "Results to read", all.filter((x) => x.needs === "result").sort(oldest)],
+    [
+      "work",
+      "At work",
+      work.sort(
+        (a, b) =>
+          !a.place - !b.place || a.place.localeCompare(b.place) || b.helpers - a.helpers || a.id - b.id,
+      ),
+    ],
+    ["", "Other sessions", all.filter((x) => !x.id && !x.needs)],
+  ].filter((group) => group[2].length);
+}
+const waiting = () => groups().flatMap(([id, , all]) => (id === "call" || id === "results" ? all : []));
+// A search finds the text. The state knows if an open task waits for the user.
+const results = () =>
+  rows.tasks.filter(mine).map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id), found: x.found }));
+const order = () => (find ? results() : tab === "done" ? rows.tasks : groups().flatMap((group) => group[2]));
 
 // Text from agents becomes nodes, never markup.
 function inline(text) {
   const out = [];
   let at = 0;
   for (const m of text.matchAll(
-    /`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:[^)\s]+)\)|https?:\/\/[^\s<>"')\]]+/g,
+    /`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:[^)\s]+)\)|https?:\/\/[^\s<>"')\]]*[^\s<>"')\].,;:!?]/g,
   )) {
     out.push(text.slice(at, m.index));
     const link = (url, label) => el("a", { href: url, target: "_blank", rel: "noreferrer" }, label);
@@ -193,130 +253,6 @@ function markdown(text) {
   return el("div", { class: "text" }, out);
 }
 
-function groups() {
-  const by = new Map();
-  for (const t of works()) by.set(t.effort, [...(by.get(t.effort) || []), t]);
-  const all = [...by].map(([name, tasks]) => [
-    name,
-    tasks.sort((a, b) => b.helpers - a.helpers || a.id - b.id),
-  ]);
-  return [
-    ...all.filter((g) => g[0] && g[1].length > 1),
-    ["", all.filter((g) => !g[0] || g[1].length < 2).flatMap((g) => g[1])],
-  ].filter((g) => g[1].length);
-}
-const screenQuestion = (x) => {
-  const lines = (x.text || "").split("\n").filter((l) => l.trim() && !l.startsWith("①"));
-  return x.dialog ? lines.findLast((l) => l.endsWith("?")) : lines.pop();
-};
-// A dialog takes no text, and a new session has no agent that reads it.
-const inTerminal = (x) => x.dialog || (x.id && !x.conversation);
-// What the user has to decide, in one shape for every reason: question, context and answers.
-function decisions(x) {
-  const terminal = [{ text: "Open the terminal", run: () => post("select", { session: x.session }) }],
-    track = x.agent &&
-      !x.busy && {
-        text: "Track this session",
-        why: "The agent opens a task for its work. Then you answer its questions here.",
-        run: async () => {
-          if (await post("track", { session: x.session })) stay("The agent opens a task now.");
-        },
-      },
-    askHere = {
-      text: "Ask me here",
-      why: "The agent asks the same question again, with answers to select.",
-      run: () => reply(x, { text: ASK_HERE }),
-    },
-    last = (x.messages || []).filter((m) => m.kind === "quiet").pop();
-  return (
-    {
-      question: () => x.question.decisions,
-      silent: () => [
-        {
-          question: "The agent stopped and gave no reason",
-          context: last ? `Its last words:\n\n${last.text}` : "",
-          options: [{ text: "Continue", why: "The agent does the next step." }],
-        },
-      ],
-      closed: () => [
-        {
-          question: "The session closed before the task was finished",
-          context: x.launch
-            ? ""
-            : `No launch command fits. In a new session, run \`agent-hub resume ${x.id}\`.`,
-          options: x.launch
-            ? [
-                {
-                  text: `Continue in ${x.launch}`,
-                  why: "A new session with the same account and router profile. The agent reads what was said.",
-                  run: () => finish(x, "continue", "A new session starts."),
-                },
-              ]
-            : [],
-        },
-      ],
-      terminal: () => [
-        {
-          question:
-            screenQuestion(x) ||
-            (x.id && !x.conversation
-              ? "The new session waits for you"
-              : x.dialog
-                ? "The terminal shows a dialog"
-                : "The agent stopped and waits for you"),
-          context:
-            (x.text || "")
-              .split("\n")
-              .filter((l) => l !== screenQuestion(x) && !l.startsWith("①"))
-              .join("\n")
-              .trim() ||
-            (inTerminal(x) ? "It can be a permission, a login or the question if you trust the folder." : ""),
-          options: inTerminal(x)
-            ? [{ ...terminal[0], why: "The hub does not approve permissions." }]
-            : [x.id ? askHere : track].filter(Boolean),
-        },
-      ],
-      untracked: () => [
-        {
-          question: "This session has no task",
-          context: x.busy ? "The agent works now. You can track the session when its turn ends." : "",
-          options: [track].filter(Boolean),
-        },
-      ],
-      review: () => [
-        {
-          question: x.review,
-          context: "The agent opened a review.",
-          options: [{ ...terminal[0], text: "Open the review" }],
-        },
-      ],
-      result: () => [
-        {
-          question: x.state === "failed" ? "The task failed" : "The task is finished",
-          context: x.note,
-          options: [
-            {
-              text: "Close",
-              why: x.open ? "The session closes too. The result stays in Done." : "The result stays in Done.",
-              run: () => finish(x, "close", "Closed. The result is in Done."),
-            },
-          ],
-        },
-      ],
-    }[x.needs || (x.id ? "" : "untracked")]?.() || []
-  );
-}
-function reason(x) {
-  const all = x.needs ? decisions(x) : [];
-  if (x.needs === "result") return x.note;
-  const last = (x.messages || []).at(-1);
-  if (last?.kind === "autopilot")
-    return `Autopilot chose “${oneLine(last.text)}” at ${clock(last.at)}. The agent continues.`;
-  return all.length
-    ? all[0].question + (all.length > 1 ? ` (and ${all.length - 1} more)` : "")
-    : x.note || x.plan?.[x.step - 1] || x.stage || (x.id ? "Starts" : x.busy ? "Works now" : "Idle");
-}
-
 const found = (text) =>
   text
     .replace(/(^|\s)#+ |\*\*|`|\(Recommended\)/g, " ")
@@ -324,160 +260,881 @@ const found = (text) =>
     .replaceAll("\x03", "\x02")
     .split("\x02")
     .map((part, i) => (i % 2 ? el("mark", null, part) : part));
+// tick() keeps this text up to date: "in 7 s".
+const countdown = (x) => el("b", { class: "tick", "data-at": x.pick[1] });
+function line(x) {
+  if (x.found) return found(x.found);
+  if (x.pick) return [`Answers “${oneLine(x.pick[0])}” `, countdown(x)];
+  const answer = decided(x);
+  if (answer) return `Chose “${oneLine(answer.text)}” at ${clock(answer.at)}. The agent continues.`;
+  if (x.needs === "question") return x.question.decisions[0].question;
+  if (x.needs === "terminal") return screenQuestion(x) || "The agent stopped and waits for you";
+  if (x.needs === "review") return x.review;
+  if (looksFinished(x)) return oneLine(x.finished[0]);
+  if (x.needs === "silent") return "The agent stopped and gave no reason";
+  if (x.needs === "closed") return "The session closed before the task was finished";
+  return (
+    oneLine(x.note || x.plan?.[x.step - 1] || x.stage) || (x.id ? "Starts" : x.busy ? "Works now" : "No task")
+  );
+}
+function age(x) {
+  if (x.pick) return "";
+  if (x.id && ended(x) && !x.needs) return now() - x.since < 86400 ? clock(x.since) : day(x.since);
+  return ago(decided(x)?.at || x.since);
+}
 function row(x) {
-  const far = x.plan?.length ? `${Math.min(x.step, x.plan.length)} of ${x.plan.length}` : "";
-  return el(
+  const auto = x.pick || decided(x);
+  const main = el(
     "button",
-    { class: "row", "aria-current": `${key(x) === chosen}`, onclick: () => open(key(x)) },
+    { type: "button", class: "row", "aria-current": `${key(x) === chosen}`, onclick: () => open(key(x)) },
     el("strong", null, x.title),
-    el(
-      "small",
-      { class: stops(x) ? "call" : "dim" },
-      stops(x) || listed() || x.state === "waiting" ? ago(x.since) : far,
-    ),
-    el(
-      "span",
-      { class: `why${stops(x) ? "" : " dim"}` },
-      x.found ? found(x.found) : [x.pick && [countdown(x, "Autopilot answers"), ": "], reason(x)],
-    ),
+    el("small", { class: stops(x) ? "call" : "dim" }, age(x)),
+    el("span", { class: "why" }, line(x)),
     el(
       "span",
       { class: "meta" },
-      [
-        find && !ended(x) && "open",
-        x.state === "failed" && "failed",
-        x.autopilot &&
-          !ended(x) &&
-          (held(x)
-            ? "autopilot waits for you"
-            : `autopilot${piloted(x).length ? `: ${count(piloted(x).length, "answer")}` : " on"}`),
-        x.needs && x.effort !== x.repos.join() && x.effort,
-        x.repos.join(", "),
-        who(x),
-        stops(x) && far,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      el("b", { class: auto ? "pilot" : stops(x) ? "call" : looksFinished(x) ? "good" : "" }, kind(x)),
+      x.autopilot > 0 && !ended(x) && !auto && el("span", { class: "on" }, "Autopilot on"),
+      el("span", null, where(x)),
     ),
   );
+  return x.pick
+    ? el(
+        "div",
+        { class: "soon" },
+        main,
+        el(
+          "button",
+          {
+            type: "button",
+            class: "stop",
+            "aria-label": `Stop autopilot: ${x.title}`,
+            onclick: () => pilot(x),
+          },
+          "Stop",
+        ),
+      )
+    : main;
+}
+const heading = (cls, text, n, more) =>
+  el("h2", { class: cls }, el("span", null, text, n != null && el("b", null, ` ${n}`)), more);
+const clean = (x) =>
+  x.needs === "result" && x.state === "done" && x.left?.length > 0 && x.left.every(([, good]) => good);
+async function closeAll(all) {
+  for (const x of all) if (!(await post("close", { task: x.id }))) return;
+  note(`${count(all.length, "result")} moved to Done.`);
+}
+function openRows() {
+  const all = groups();
+  if (!state.now.length && !state.sessions.length)
+    return [
+      el(
+        "div",
+        { class: "calm" },
+        el("strong", null, "No tasks yet"),
+        el("p", { class: "dim" }, "Push “New task”, or tell an agent: track this work in agent-hub."),
+      ),
+    ];
+  const work = all.find((group) => group[0] === "work")?.[2].length;
+  return [
+    !waiting().length &&
+      el(
+        "div",
+        { class: "calm" },
+        el("strong", null, "Nothing needs you"),
+        work && el("p", { class: "dim" }, `${count(work, "task")} at work.`),
+      ),
+    ...all.flatMap(([id, name, tasks]) => {
+      const done = id === "results" ? tasks.filter(clean) : [];
+      let place = "";
+      return [
+        heading(
+          id,
+          name,
+          tasks.length,
+          done.length > 0 &&
+            el(
+              "button",
+              {
+                type: "button",
+                class: "link",
+                title: "Their sessions close too. The results stay in Done.",
+                onclick: () => closeAll(done),
+              },
+              `Move ${done.length} clean to Done`,
+            ),
+        ),
+        ...tasks.flatMap((x) => {
+          const next = id === "work" && x.place !== place && (x.place || "Other");
+          place = x.place;
+          return [next && el("h3", null, next), row(x)];
+        }),
+      ];
+    }),
+  ];
+}
+function bucket(at) {
+  const midnight = new Date().setHours(0, 0, 0, 0) / 1000,
+    days = (midnight - at) / 86400;
+  return days <= 0
+    ? "Today"
+    : days <= 1
+      ? "Yesterday"
+      : days <= 6
+        ? "Last 7 days"
+        : new Date(at * 1000).toLocaleDateString("en", { month: "long", year: "numeric" });
+}
+const again = (set) => {
+  set();
+  limit = 50;
+  load();
+};
+function doneRows() {
+  let last = "";
+  const name = (path) => path.split("/").pop();
+  return [
+    el(
+      "div",
+      { class: "tools" },
+      el(
+        "select",
+        { "aria-label": "Project", onchange: (e) => again(() => (project = e.target.value)) },
+        el("option", { value: "" }, "All projects"),
+        rows.projects
+          .toSorted((a, b) => name(a).localeCompare(name(b)))
+          .map((path) => el("option", { value: path, selected: path === project }, name(path))),
+      ),
+      el(
+        "div",
+        { class: "seg" },
+        ["All", "Failed or dropped"].map((text, i) =>
+          el(
+            "button",
+            {
+              type: "button",
+              "aria-pressed": `${failed === !!i}`,
+              onclick: () => again(() => (failed = !!i)),
+            },
+            text,
+          ),
+        ),
+      ),
+    ),
+    ...rows.tasks.flatMap((x) => {
+      const next = bucket(x.since) !== last && bucket(x.since);
+      last = next || last;
+      return [next && heading("", next), row(x)];
+    }),
+    !rows.tasks.length && el("p", { class: "calm dim" }, "No finished tasks here."),
+    rows.total > rows.tasks.length &&
+      button(
+        "plain more",
+        () => {
+          limit += 50;
+          load();
+        },
+        `Show ${Math.min(50, rows.total - rows.tasks.length)} older`,
+      ),
+  ];
+}
+function foundRows() {
+  const all = order();
+  return [
+    heading(
+      "",
+      `${all.length < 30 ? "" : "First "}${count(all.length, "result")} for “${find}”`,
+      null,
+      button("link", clearFind, "Clear ", kbd("Esc")),
+    ),
+    ...all.map(row),
+    !all.length && el("p", { class: "calm dim" }, "No task has all these words."),
+  ];
 }
 function drawList() {
   const pressed = (id, all, value, set) =>
     $(id).replaceChildren(
-      ...all.map(([v, text, n]) =>
-        el(
-          "button",
-          { "aria-pressed": `${v === value}`, onclick: () => set(v) },
-          text,
-          n ? el("b", null, ` ${n}`) : "",
-        ),
+      ...all.map(([v, text]) =>
+        el("button", { type: "button", "aria-pressed": `${v === value}`, onclick: () => set(v) }, text),
       ),
     );
   pressed(
     "spaces",
-    ["", ...state.spaces].map((s) => [s, s ? s[0].toUpperCase() + s.slice(1) : "All", waits(s).length]),
+    ["", ...state.spaces].map((name) => [name, name ? title(name) : "All"]),
     space,
-    (s) => {
-      space = s;
-      saved("space", s);
-      draw();
+    (name) => {
+      saved("space", name);
+      again(() => (space = name));
     },
   );
   $("spaces").hidden = state.spaces.length < 2;
   pressed(
     "tabs",
     [
-      ["now", "Now"],
+      ["now", "Open"],
       ["done", "Done"],
     ],
     find ? "" : tab,
     turn,
   );
-  const ask = waits(space),
-    rest = groups(),
-    free = loose();
   $("list").replaceChildren(
-    ...(listed()
-      ? [
-          ...order().map(row),
-          !order().length &&
-            el("p", { class: "calm dim" }, find ? "No task has all these words." : "No finished tasks yet."),
-        ]
-      : [
-          state.trouble && el("p", { class: "calm bad small" }, state.trouble),
-          soon().length > 0 && el("h2", { class: "call" }, "Autopilot answers now"),
-          ...soon().map(row),
-          ask.length
-            ? el("h2", { class: "call" }, "Needs you")
-            : !soon().length && el("p", { class: "calm" }, el("strong", null, "Nothing needs you")),
-          ...ask.map(row),
-          ...rest.flatMap(([name, tasks], i) => [
-            el(
-              "h2",
-              null,
-              name || (i ? "Other work" : "Works without you"),
-              name ? el("span", null, ` ${count(tasks.length, "task")}`) : "",
-            ),
-            ...tasks.map(row),
-          ]),
-          free.length > 0 && el("h2", null, "Sessions without a task"),
-          ...free.map(row),
-          !ask.length &&
-            !rest.length &&
-            !free.length &&
-            el(
-              "p",
-              { class: "calm dim small" },
-              "Push “New task”, or tell an agent: track this work in agent-hub.",
-            ),
-        ]
-    ).filter(Boolean),
+    ...(find ? foundRows() : tab === "done" ? doneRows() : openRows()).filter(Boolean),
   );
+  const on = state.now.filter((x) => x.autopilot && !ended(x)).length;
+  $("version").textContent =
+    `${on ? `Autopilot on in ${count(on, "task")} · ` : ""}agent-hub ${state.version || ""}`;
 }
 
+// One task.
 const NAMES = {
   working: "agent works",
-  asking: "stopped for you",
+  asking: "waits for you",
+  past: "waited for you",
   waiting: "waits for someone else",
   quiet: "silent",
 };
 function strip(x) {
-  const now = Date.now() / 1000,
-    from = Math.max(now - 12 * 3600, Math.min(x.created, now - 1800)),
-    seen = new Set(),
+  const end = now(),
+    from = Math.max(end - 12 * 3600, Math.min(x.created, end - 1800)),
     sum = {};
   const bars = (x.changes || []).map((c, i, all) => {
     const last = i === all.length - 1,
-      to = last ? now : all[i + 1].at,
+      to = last ? end : all[i + 1].at,
       begin = Math.max(c.at, from);
-    const kind = last && x.needs === "closed" ? "quiet" : last && x.needs === "terminal" ? "asking" : c.state;
+    const state =
+        last && x.needs === "closed" ? "quiet" : last && x.needs === "terminal" ? "asking" : c.state,
+      kind = state === "asking" && !last ? "past" : state;
     if (to <= from || !NAMES[kind]) return null;
-    seen.add(kind);
     sum[kind] = (sum[kind] || 0) + to - begin;
     const bar = el("i", {
       class: kind,
       title: `${NAMES[kind]}, ${clock(c.at)} to ${last ? "now" : clock(to)}`,
     });
-    bar.style.left = `${((begin - from) / (now - from)) * 100}%`;
-    bar.style.width = `max(2px, calc(${((to - begin) / (now - from)) * 100}% - 1px))`;
+    bar.style.left = `${((begin - from) / (end - from)) * 100}%`;
+    bar.style.width = `max(2px, calc(${((to - begin) / (end - from)) * 100}% - 1px))`;
     return bar;
   });
-  return seen.size
-    ? [
-        el("div", { class: "strip" }, bars),
+  return [
+    el("div", { class: "strip" }, bars),
+    el(
+      "div",
+      { class: "legend" },
+      Object.keys(sum).map((k) => el("span", null, el("i", { class: k }), `${NAMES[k]} ${span(sum[k])}`)),
+    ),
+  ];
+}
+const card = (cls, head, ...inside) =>
+  el("section", { class: `card ${cls}` }, head && el("p", { class: "head" }, head), ...inside);
+const h2 = (text) => el("h2", null, text);
+const options = (...all) => el("div", { class: "options" }, all);
+// n is the key that selects this answer.
+const option = (n, text, why, run, { primary, pressed, recommended } = {}) =>
+  el(
+    "button",
+    {
+      type: "button",
+      class: `opt${primary ? " primary" : ""}`,
+      "aria-pressed": pressed == null ? null : `${pressed}`,
+      onclick: run,
+    },
+    el("span", { class: "num" }, String(n)),
+    el("strong", null, text, recommended && el("em", null, "Recommended")),
+    why && el("small", null, inline(why)),
+  );
+const canWrite = (x) =>
+  x.id ? (x.reachable && !x.dialog) || (!x.open && x.launch) : x.agent && !x.busy && !x.dialog;
+function write(x, placeholder, i = 0, take = null) {
+  if (!canWrite(x)) return null;
+  const draft = `${key(x)}/${i}`;
+  const field = el(
+    "textarea",
+    {
+      rows: 1,
+      "data-say": i,
+      "aria-label": placeholder,
+      placeholder,
+      oninput: () => {
+        drafts[draft] = field.value;
+        saved("drafts", JSON.stringify(drafts));
+        decide(x);
+      },
+      onkeydown: (e) => {
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        e.target.form.requestSubmit();
+      },
+    },
+    drafts[draft] || "",
+  );
+  const send = (e) => {
+    e.preventDefault();
+    if (field.value.trim()) (take || ((text) => reply(x, { text, typed: true })))(field.value);
+  };
+  return el(
+    "form",
+    { class: "own", onsubmit: send },
+    field,
+    el("button", { class: "plain send" }, take ? "Use" : "Send"),
+  );
+}
+const show = (x) => post("select", { session: x.session });
+const goOn = (x) => finish(x, "continue", "A new session starts.");
+const track = (x) =>
+  once(
+    x,
+    async () => (await post("track", { session: x.session })) && stay(x, "The agent opens a task now."),
+  );
+const askHere = (x, n) =>
+  x.id
+    ? option(n, "Ask me here", "The agent asks the same question again, with answers to select.", () =>
+        reply(x, { text: ASK_HERE }),
+      )
+    : x.agent &&
+      !x.busy &&
+      option(
+        n,
+        "Track this session",
+        "The agent opens a task for its work. Then you answer its questions here.",
+        () => track(x),
+      );
+
+function sentCard(x) {
+  const next = waiting().find((y) => key(y) !== key(x));
+  return card(
+    "",
+    "",
+    el(
+      "p",
+      { class: "sentline" },
+      el("span", null, sent.text),
+      sent.undo &&
+        Date.now() < sent.until &&
+        el("button", { type: "button", id: "undo", class: "inline", onclick: sent.undo }, "Undo ", kbd("u")),
+    ),
+    next
+      ? el(
+          "button",
+          { type: "button", id: "next", class: "next", onclick: () => open(key(next)) },
+          el("span", null, `Next: ${next.title}`),
+          el("small", null, `${kind(next)} `, kbd("Enter")),
+        )
+      : el("strong", null, "Nothing else needs you"),
+  );
+}
+function pilotCard(x) {
+  if (x.pick)
+    return el(
+      "div",
+      { class: "pilotbox", role: "status" },
+      el(
+        "div",
+        null,
+        el("strong", null, "Autopilot answers ", countdown(x)),
+        el("span", null, `It takes “${x.pick[0]}”. Then the agent continues.`),
+        el("i", { class: "drain", "data-end": x.pick[1] }),
+      ),
+      button("go", () => pilot(x), "Stop, I decide ", kbd("a")),
+    );
+  return (
+    held(x) &&
+    el(
+      "div",
+      { class: "pilotbox held" },
+      el(
+        "div",
+        null,
+        el("strong", null, "Autopilot is on, but this one is yours."),
+        el("span", null, held(x)),
+      ),
+    )
+  );
+}
+function questionCard(x, head) {
+  // An answer to the question before must not become an answer to this one.
+  if (asking !== `${key(x)}/${x.question.id}`) {
+    asking = `${key(x)}/${x.question.id}`;
+    current = 0;
+  }
+  picks[asking] ||= [];
+  const all = x.question.decisions,
+    many = all.length > 1,
+    chosenHere = picks[asking],
+    n = all.filter((_, i) => chosenHere[i]).length,
+    easy = all.every((d) => d.options.some((o) => o.pick));
+  const take = (i, text) => {
+    if (!many) return reply(x, { text, undo: true, typed: true });
+    decide(x);
+    chosenHere[i] = text;
+    const left = all.findIndex((_, j) => !chosenHere[j]);
+    current = left < 0 ? all.length : left;
+    drawTask();
+  };
+  return card(
+    x.pick ? "" : "you",
+    !x.pick && (many ? `${head} · ${n} of ${all.length} selected` : head),
+    pilotCard(x),
+    all.map((d, i) => {
+      if (many && chosenHere[i] && i !== current)
+        return el(
+          "div",
+          { class: "answered" },
+          el("span", null, `✓ ${d.question}`),
+          el("b", null, chosenHere[i]),
+          button(
+            "link",
+            () => {
+              current = i;
+              drawTask();
+            },
+            "Change",
+          ),
+        );
+      return el(
+        "div",
+        { class: `decision${i === current ? " current" : ""}` },
+        many && el("small", { class: "dim" }, `Decision ${i + 1} of ${all.length}`),
+        h2(d.question),
+        d.context && markdown(d.context),
+        options(
+          d.options.map((o, j) =>
+            option(j + 1, o.text, o.why, () => take(i, o.text), {
+              recommended: o.pick,
+              pressed: many ? chosenHere[i] === o.text : null,
+            }),
+          ),
+        ),
+        write(x, "Or write your own answer", i, many ? (text) => take(i, text.trim()) : null),
+      );
+    }),
+    el(
+      "div",
+      { class: "actions" },
+      many &&
+        el(
+          "button",
+          {
+            type: "button",
+            id: "sendall",
+            class: "go",
+            disabled: n < all.length,
+            onclick: () => reply(x, { answers: chosenHere, undo: true }),
+          },
+          `Send ${all.length} answers `,
+          kbd("Enter"),
+        ),
+      many &&
+        easy &&
+        n < all.length &&
+        button(
+          "plain",
+          () => {
+            decide(x);
+            for (const [i, d] of all.entries()) chosenHere[i] ||= d.options.find((o) => o.pick).text;
+            current = all.length;
+            drawTask();
+          },
+          "Select all recommended",
+        ),
+      x.reachable && button("link", () => explain(x), "Explain it simply ", kbd("e")),
+    ),
+    el(
+      "p",
+      { class: "after" },
+      x.open
+        ? "The agent gets your answer and continues. You can undo for 3 s."
+        : "The session is closed. A new session starts with your answer.",
+    ),
+    !x.autopilot &&
+      easy &&
+      !x.question.guarded &&
+      el(
+        "p",
+        { class: "after" },
+        "Autopilot is off. ",
+        button("inline", () => pilot(x), "Turn it on for this task"),
+        " to take the recommended answers after 10 s. This includes this question.",
+      ),
+  );
+}
+const checks = (all) =>
+  el(
+    "ul",
+    { class: "checks" },
+    all.map(([text, good]) =>
+      el(
+        "li",
+        null,
+        el(
+          "b",
+          { class: good == null ? "dim" : good ? "good" : "bad" },
+          good == null ? "→" : good ? "✓" : "!",
+        ),
+        el("span", null, inline(text)),
+      ),
+    ),
+  );
+const NOT_FINISHED = "Not finished";
+function finishedCard(x) {
+  const hide = async () => {
+    if (await post("unfinished", { task: x.id }))
+      note("The hint comes back after the next report of the agent.");
+  };
+  return card(
+    "",
+    "A hint from the hub",
+    h2("This looks finished"),
+    checks([...x.finished.map((text) => [text, true]), ...(x.left || [])]),
+    x.state === "waiting" && x.note && el("p", { class: "dim" }, `The agent waits: ${oneLine(x.note)}`),
+    options(
+      x.open
+        ? x.reachable &&
+            option(
+              1,
+              "Ask for the result",
+              "The agent cleans git, then hands in the result.",
+              () => reply(x, { text: RESULT }),
+              {
+                primary: true,
+              },
+            )
+        : x.launch &&
+            option(1, "Continue in a new session", `${x.launch}. The agent reads what was said.`, () =>
+              goOn(x),
+            ),
+      option(2, "Mark as done", "Without a result from the agent.", () =>
+        post("dismiss", { task: x.id, done: true }),
+      ),
+      option(3, NOT_FINISHED, "The task stays open.", hide),
+    ),
+    write(x, "Or write to the agent"),
+  );
+}
+function resultCard(x, head) {
+  const result = x.messages.findLast((m) => m.kind === "result")?.text || x.note,
+    dirty = x.left?.some(([, good]) => !good),
+    shared = state.now.some((y) => y.id !== x.id && y.session === x.session && !ended(y)),
+    ask = dirty && x.reachable && !shared,
+    close = () => finish(x, "close", "Moved to Done.");
+  return card(
+    "you",
+    head,
+    h2(
+      dropped(x) ? "You dropped the task" : x.state === "failed" ? "The task failed" : "The task is finished",
+    ),
+    markdown(result),
+    el(
+      "div",
+      { class: "end" },
+      el(
+        "div",
+        null,
+        el("h3", null, "Move to Done does this"),
+        checks([
+          x.open && !shared
+            ? [`Closes ${count(1 + x.helpers, "session")}. You can undo this in agterm for a short time`]
+            : [shared ? "The session stays open, the agent has a new task" : "The session is closed already"],
+          ["All that was said stays in Done"],
+        ]),
+      ),
+      (!x.left || x.left.length > 0) &&
         el(
           "div",
-          { class: "legend" },
-          [...seen].map((k) => el("span", null, el("i", { class: k }), `${NAMES[k]} ${span(sum[k])}`)),
+          null,
+          el("h3", null, "Git"),
+          checks(x.left || [["The hub reads git now"]]),
+          dirty &&
+            el("p", { class: "small dim" }, "The hub only reads git. It never deletes a file or a branch."),
         ),
-      ]
-    : [];
+    ),
+    // The key 1 must not change its meaning when the facts from git arrive.
+    options(
+      option(1, dirty ? "Move to Done, keep the files" : "Move to Done", "", close, { primary: !ask }),
+      ask &&
+        option(
+          2,
+          "Ask the agent to clean up",
+          "It asks you before it discards work.",
+          () => reply(x, { text: CLEAN }),
+          { primary: true },
+        ),
+    ),
+    write(x, "Or write what to do next"),
+  );
+}
+function mainCard(x) {
+  const head = `${kind(x)} · waits ${ago(x.since)}`;
+  if (sent) return sentCard(x);
+  if (looksFinished(x)) return finishedCard(x);
+  if (x.needs === "question") return questionCard(x, head);
+  if (x.needs === "result") return resultCard(x, `Result · waits ${ago(x.since)}`);
+  if (x.needs === "terminal") {
+    const asked = screenQuestion(x),
+      rest = screenLines(x)
+        .filter((l) => l !== asked)
+        .join("\n");
+    return card(
+      "you",
+      head,
+      h2(
+        asked ||
+          (inTerminal(x) && !x.dialog
+            ? "The new session waits for you"
+            : "The agent stopped and waits for you"),
+      ),
+      rest
+        ? el("pre", null, rest)
+        : inTerminal(x) &&
+            el("p", null, "It can be a permission, a login or the question if you trust the folder."),
+      options(
+        inTerminal(x) || !(x.id || x.agent)
+          ? option(1, "Show terminal", "Answer there. The hub does not approve permissions.", () => show(x), {
+              primary: true,
+            })
+          : askHere(x, 1),
+      ),
+      write(x, "Or write your own answer"),
+    );
+  }
+  if (x.needs === "review")
+    return card(
+      "you",
+      head,
+      h2(x.review),
+      el("p", null, "The agent opened a review."),
+      options(option(1, "Show review", "It opens in the terminal.", () => show(x), { primary: true })),
+    );
+  if (x.needs === "silent") {
+    const last = x.messages.findLast((m) => m.kind === "quiet");
+    return card(
+      "you",
+      head,
+      h2("The agent stopped and gave no reason"),
+      last && [el("p", { class: "dim" }, "Its last words:"), markdown(last.text)],
+      canWrite(x) &&
+        options(
+          option(1, "Continue", "The agent does the next step.", () =>
+            reply(x, { text: "Continue", undo: true }),
+          ),
+        ),
+      write(x, "Or write your own answer"),
+    );
+  }
+  if (x.needs === "closed")
+    return card(
+      "you",
+      head,
+      h2("The session closed before the task was finished"),
+      x.launch
+        ? options(
+            option(
+              1,
+              "Continue in a new session",
+              `${x.launch}. The agent reads what was said.`,
+              () => goOn(x),
+              {
+                primary: true,
+              },
+            ),
+          )
+        : el(
+            "p",
+            null,
+            inline(`No launch command fits. In a new session, run \`agent-hub resume ${x.id}\`.`),
+          ),
+    );
+  if (ended(x))
+    return card(
+      "",
+      `${kind(x)} · ${day(x.since)} ${clock(x.since)}`,
+      markdown(x.messages.findLast((m) => m.kind === "result")?.text || x.note || "There is no result."),
+      write(x, x.open ? "Write what to do next" : "Write what to do next. A new session continues"),
+    );
+  if (!x.id)
+    return card(
+      "",
+      kind(x),
+      h2("This session has no task"),
+      x.busy && el("p", { class: "dim" }, "You can track it when its turn ends."),
+      options(askHere(x, 1)),
+      write(x, "Or write to the agent"),
+    );
+  const answer = decided(x);
+  if (answer)
+    return card(
+      "byauto",
+      `Autopilot answered at ${clock(answer.at)}`,
+      el("p", { class: "dim" }, asked(x, answer)),
+      h2(oneLine(answer.text)),
+      el("p", null, "The agent continues. Nothing for you now."),
+      write(x, "Not right? Write to the agent"),
+    );
+  const report = x.messages.findLast((m) => m.author === "agent")?.at || x.created,
+    old = now() - report > 86400 && ` · no report for ${ago(report)}`;
+  return card(
+    "",
+    [kind(x), x.state === "waiting" && ` · ${ago(x.since)}`, old],
+    h2(oneLine(x.note || x.plan[x.step - 1] || x.stage) || "Starts"),
+    el("p", { class: "dim" }, "Nothing for you now. The agent asks when it needs you."),
+    write(x, "Write to the agent"),
+  );
+}
+const asked = (x, answer) => x.messages.find((m) => m.id === answer.question)?.text || "";
+function header(x) {
+  const open = x.id && !ended(x);
+  return el(
+    "header",
+    { class: "title" },
+    el(
+      "p",
+      { class: "small dim" },
+      [x.effort !== x.repos[0] && x.effort, where(x), x.model, x.id && `#${x.id}`]
+        .filter(Boolean)
+        .join(" · "),
+    ),
+    el("h1", null, x.title),
+    x.goal && x.goal !== x.title && markdown(x.goal),
+    el(
+      "div",
+      { class: "bar" },
+      x.open && button("plain", () => show(x), "Show terminal ", kbd("o")),
+      open &&
+        el(
+          "button",
+          {
+            type: "button",
+            role: "switch",
+            class: "plain switch",
+            "aria-checked": `${!!x.autopilot}`,
+            onclick: () => pilot(x),
+          },
+          el("i"),
+          `Autopilot ${x.autopilot ? "on" : "off"} `,
+          kbd("a"),
+        ),
+      open &&
+        !sent &&
+        (dropping === key(x)
+          ? [
+              button(
+                "plain bad",
+                () => finish(x, "dismiss", "Dropped. It is in Done."),
+                "Drop it, with no result",
+              ),
+              button("link", () => drop(""), "Keep"),
+            ]
+          : button("link", () => drop(key(x)), "Drop task")),
+    ),
+    open &&
+      x.autopilot > 0 &&
+      !x.question &&
+      el(
+        "p",
+        { class: "small dim" },
+        "Autopilot answers 10 s after a question that has a recommendation. Permissions always wait for you.",
+      ),
+  );
+}
+function drop(name) {
+  dropping = name;
+  drawTask();
+}
+function about(x) {
+  const messages = x.messages || [],
+    last = messages.findLastIndex((m) => m.author === "user" && m.kind !== "autopilot"),
+    news = messages
+      .slice(last + 1)
+      .filter(
+        (m) =>
+          (m.kind === "autopilot" && m !== decided(x)) ||
+          (m.kind === "stage" && (x.needs || !m.text.endsWith(x.note))),
+      )
+      .slice(-5),
+    unread = messages.findLast((m) => m.author === "user" && m.kind !== "autopilot" && !m.delivered),
+    answers = ended(x) ? messages.filter((m) => m.author === "user" && m.question && m.text !== SIMPLER) : [],
+    said = (m) => el("li", null, el("span", { class: "dim" }, asked(x, m)), " ", el("b", null, m.text)),
+    section = (name, ...inside) => el("section", null, el("h3", null, name), ...inside);
+  if (!x.id) return null;
+  return el(
+    "aside",
+    null,
+    unread &&
+      !sent &&
+      !ended(x) &&
+      x.needs !== "question" &&
+      el("p", { class: "small dim" }, `Not picked up yet: ${unread.text}`),
+    answers.length > 0 && section("Decided", el("ul", { class: "news" }, answers.map(said))),
+    !ended(x) &&
+      news.length > 0 &&
+      section(
+        last >= 0 ? "Since your last answer" : "So far",
+        el(
+          "ul",
+          { class: "news" },
+          news.map((m) =>
+            m.kind === "stage"
+              ? el("li", null, inline(m.text.replace(/^\w+: /, "")))
+              : el("li", null, el("b", { class: "pilot" }, `Autopilot, ${clock(m.at)}: `), [
+                  ...said(m).childNodes,
+                ]),
+          ),
+        ),
+      ),
+    x.plan.length > 0 &&
+      section(
+        `Plan · step ${Math.min(x.step, x.plan.length)} of ${x.plan.length}`,
+        el(
+          "ol",
+          { class: "steps" },
+          x.plan.map((text, i) => {
+            const at = i + 1 < x.step ? 0 : i + 1 === x.step ? 1 : 2;
+            return el(
+              "li",
+              { class: ["was", "is", "todo"][at] },
+              el("span", null, "✓→○"[at]),
+              el("span", null, text),
+            );
+          }),
+        ),
+      ),
+    (x.refs.length > 0 || x.helpers > 0) &&
+      section(
+        "Links",
+        el(
+          "ul",
+          { class: "news" },
+          x.refs.map((ref) => el("li", null, inline(ref))),
+          x.helpers > 0 && el("li", null, count(x.helpers, "companion session")),
+        ),
+      ),
+    ["closed", "silent"].includes(x.needs) &&
+      !looksFinished(x) &&
+      x.left?.length > 0 &&
+      section("Git", checks(x.left)),
+    !ended(x) && section("Time", strip(x)),
+    messages.length > 0 &&
+      el(
+        "details",
+        { open: saved("log") === "1", ontoggle: (e) => saved("log", e.target.open ? "1" : "") },
+        el("summary", null, `History · ${messages.length}`),
+        messages.map((m) =>
+          el(
+            "div",
+            { class: "message" },
+            el(
+              "small",
+              { class: "dim" },
+              `${day(m.at)} ${clock(m.at)} · ${m.author === "user" ? (m.kind === "autopilot" ? "Autopilot" : "You") : m.author === "hub" ? "Hub" : "Agent"}`,
+            ),
+            markdown(m.text),
+          ),
+        ),
+      ),
+  );
 }
 function drawTask() {
   const x = shown,
-    all = waits(space),
-    place = all.findIndex((y) => key(y) === chosen);
-  document.body.dataset.at = x || chosen === "new" ? "task" : "list";
+    all = waiting(),
+    at = all.findIndex((y) => key(y) === chosen);
+  document.body.dataset.at = x ? "task" : "list";
   if (!x)
     return $("task").replaceChildren(
       el(
@@ -487,398 +1144,88 @@ function drawTask() {
           "strong",
           null,
           all.length
-            ? `${count(all.length, "task")} ${all.length === 1 ? "needs" : "need"} you`
+            ? `${count(all.length, "task")} ${all.length === 1 ? "waits" : "wait"} for you`
             : "Nothing needs you",
         ),
         el(
           "span",
           { class: "dim" },
-          all.length
-            ? "Select one in the list."
-            : works().length
-              ? `${count(works().length, "task")} without you.`
-              : "Write a new task.",
+          all.length ? "Select one in the list." : "Push “New task” to start one.",
         ),
       ),
     );
-  picks[key(x)] ||= [];
-  const asks = sent ? [] : decisions(x),
-    many = asks.length > 1,
-    chosenHere = picks[key(x)],
-    next = all.find((y) => key(y) !== key(x));
-  const write = (i, placeholder) =>
+  const step = (by, text, name) =>
     el(
-      "form",
+      "button",
       {
-        onsubmit: (e) => {
-          e.preventDefault();
-          if (many) drawTask();
-          else reply(x, { text: e.target.say.value });
-        },
+        type: "button",
+        class: "plain",
+        "aria-label": name,
+        disabled: !all[at + by] || all[at + by] === x,
+        onclick: () => open(key(all[at + by]), true),
       },
-      el("input", {
-        name: "say",
-        "data-say": i,
-        autocomplete: "off",
-        "aria-label": placeholder,
-        placeholder,
-        value: drafts[`${key(x)}/${i}`] || "",
-        oninput: (e) => {
-          drafts[`${key(x)}/${i}`] = e.target.value;
-          saved("drafts", JSON.stringify(drafts));
-          if (many) {
-            chosenHere[i] = e.target.value.trim() || undefined;
-            ready();
-          }
-        },
-      }),
+      text,
     );
-  const ready = () => {
-    const b = $("sendall");
-    if (b) b.disabled = asks.some((_, i) => !chosenHere[i]);
-  };
-  const canWrite = x.id
-    ? (x.reachable && !x.dialog) || (!x.open && x.launch)
-    : x.agent && !x.busy && !x.dialog;
-  const choose = (i, o) => {
-    if (o.run) return o.run();
-    if (!many) return reply(x, { text: o.text, undo: true });
-    chosenHere[i] = o.text;
-    delete drafts[`${key(x)}/${i}`];
-    drawTask();
-  };
-  const messages = x.messages || [],
-    lastWord = messages.findLastIndex((m) => m.author === "user" && m.kind !== "autopilot"),
-    news = messages
-      .slice(lastWord + 1)
-      .filter((m) => m.kind === "stage")
-      .slice(-5);
-  const result = ended(x) && messages.findLast((m) => m.kind === "result"),
-    decided = ended(x)
-      ? messages.filter((m) => m.author === "user" && m.question && m.text !== SIMPLER)
-      : piloted(x);
-  const unread = messages.filter((m) => m.author === "user" && m.kind !== "autopilot" && !m.delivered).pop(),
-    folder = (x.project || "").split("/").pop();
   $("task").replaceChildren(
     el(
       "div",
       { class: "back" },
-      el("button", { onclick: leave }, "‹ All tasks"),
+      button("link", leave, "‹ All tasks"),
       el(
         "span",
         { class: "dim small" },
-        place >= 0
-          ? `${place + 1} of ${all.length} that need you`
-          : all.length
-            ? `${count(all.length, "task")} ${all.length === 1 ? "needs" : "need"} you`
-            : "",
+        at < 0 ? `${all.length} wait for you` : `${at + 1} of ${all.length}`,
       ),
+      step(-1, "‹", "Previous task"),
+      step(1, "›", "Next task"),
     ),
-    el(
-      "article",
-      null,
-      el(
-        "div",
-        { class: "top" },
-        el(
-          "p",
-          { class: "small dim" },
-          [x.effort, x.repos.filter((r) => r !== x.effort).join(", "), who(x), x.model]
-            .filter(Boolean)
-            .join(" · "),
-        ),
-        el("h1", null, x.title),
-        x.goal && x.goal !== x.title && markdown(x.goal),
-        x.id &&
-          !ended(x) &&
-          el(
-            "label",
-            { class: "auto" },
-            el("input", {
-              type: "checkbox",
-              role: "switch",
-              checked: !!x.autopilot,
-              onchange: () => pilot(x),
-            }),
-            el("strong", null, "Autopilot"),
-            el(
-              "span",
-              { class: "dim small" },
-              x.autopilot
-                ? `On. It takes a recommended answer after 10 seconds. ${
-                    piloted(x).length
-                      ? `It answered ${count(piloted(x).length, "time")} in this task.`
-                      : "It did not answer yet."
-                  }`
-                : "Off. It can take the recommended answers in this task for you.",
-            ),
-          ),
-      ),
-      sent &&
-        el(
-          "section",
-          { class: "decide sent" },
-          el(
-            "p",
-            null,
-            sent.text,
-            " ",
-            sent.undo &&
-              Date.now() < sent.until &&
-              el("button", { class: "undo", onclick: sent.undo }, "Undo"),
-          ),
-          el(
-            "div",
-            { class: "send" },
-            next
-              ? el(
-                  "button",
-                  { class: "go", id: "next", onclick: () => open(key(next)) },
-                  `Next: ${next.title}`,
-                )
-              : el("strong", null, "Nothing else needs you"),
-          ),
-        ),
-      ...asks.map((d, i) =>
-        el(
-          "section",
-          { class: x.needs ? "decide" : "decide sent" },
-          !i &&
-            x.needs &&
-            el(
-              "p",
-              { class: "small call" },
-              x.needs === "result"
-                ? `Ready for ${ago(x.since)}`
-                : x.pick
-                  ? countdown(x, `Autopilot takes ${many ? "the recommended answers" : `“${x.pick[0]}”`}`)
-                  : [`Stopped for you ${ago(x.since)}`, held(x) && `. ${held(x)}`],
-            ),
-          !i &&
-            x.pick &&
-            el(
-              "div",
-              { class: "fuse" },
-              el("div", null, el("i", { "data-end": x.pick[1] })),
-              el("button", { class: "link", onclick: () => pilot(x) }, "Stop, I decide"),
-            ),
-          el("h2", null, many && `${i + 1}. `, d.question),
-          d.context && markdown(d.context),
-          d.options.length > 0 &&
-            el(
-              "div",
-              { class: "options" },
-              d.options.map((o, n) =>
-                el(
-                  "button",
-                  {
-                    class: o.pick ? "pick" : null,
-                    "aria-pressed": many ? `${chosenHere[i] === o.text}` : null,
-                    onclick: () => choose(i, o),
-                  },
-                  el("span", { class: "dim" }, String(n + 1)),
-                  el("strong", null, o.text, o.pick && el("em", null, " recommended")),
-                  o.why && el("small", null, inline(o.why)),
-                ),
-              ),
-            ),
-          canWrite &&
-            x.needs !== "closed" &&
-            write(
-              i,
-              x.needs === "result"
-                ? "Or write what to do next"
-                : x.needs
-                  ? "Or write your own answer"
-                  : "Or write to the agent",
-            ),
-          i === asks.length - 1 &&
-            x.needs === "question" &&
-            el(
-              "div",
-              { class: "send" },
-              many &&
-                el(
-                  "button",
-                  {
-                    id: "sendall",
-                    class: "go",
-                    disabled: asks.some((_, n) => !chosenHere[n]),
-                    onclick: () => reply(x, { answers: chosenHere, undo: true }),
-                  },
-                  `Send ${asks.length} answers`,
-                ),
-              el("button", { class: "link", onclick: () => explain(x) }, "Explain it simply"),
-            ),
+    ...state.now
+      .filter((y) => y.pick && mine(y) && key(y) !== chosen)
+      .map((y) =>
+        button(
+          "elsewhere",
+          () => open(key(y), true),
+          `Autopilot answers “${y.title}” `,
+          countdown(y),
+          " · Show",
         ),
       ),
-      result &&
-        x.needs !== "result" &&
-        !sent &&
-        el(
-          "section",
-          null,
-          el("h3", null, x.state === "failed" ? "Failed" : "Result"),
-          markdown(result.text),
-        ),
-      !x.needs &&
-        canWrite &&
-        !sent &&
-        write(
-          0,
-          !ended(x)
-            ? "Write to the agent"
-            : x.open
-              ? "Write what to do next"
-              : "Write what to do next. A new session continues this task.",
-        ),
-      decided.length > 0 &&
-        el(
-          "section",
-          null,
-          el("h3", null, ended(x) ? "Decided" : "Autopilot answered"),
-          decided.map((m) => {
-            const asked = messages.find((q) => q.id === m.question)?.text || "";
-            return el(
-              "p",
-              { class: "said" },
-              !asked.includes("\n") && el("strong", null, `${asked} `),
-              m.text,
-              el(
-                "span",
-                { class: "dim small" },
-                `  ${m.kind === "autopilot" ? "Autopilot" : "You"}, ${day(m.at)} ${clock(m.at)}`,
-              ),
-            );
-          }),
-        ),
-      unread &&
-        !sent &&
-        !ended(x) &&
-        x.needs !== "question" &&
-        el("p", { class: "small dim" }, `Not picked up yet: ${unread.text}`),
-      !ended(x) &&
-        news.length > 0 &&
-        el(
-          "section",
-          null,
-          el("h3", null, lastWord >= 0 ? "Since your last word" : "So far"),
-          el(
-            "ul",
-            { class: "steps" },
-            news.map((m) =>
-              el(
-                "li",
-                null,
-                el("span", { class: "dim" }, "·"),
-                el("span", null, inline(m.text.replace(/^\w+: /, ""))),
-              ),
-            ),
-          ),
-        ),
-      x.id &&
-        (x.plan.length > 0 || !ended(x)) &&
-        el(
-          "section",
-          null,
-          el("h3", null, "Progress"),
-          el(
-            "ol",
-            { class: "steps" },
-            x.plan.map((s, i) =>
-              el(
-                "li",
-                { class: i + 1 < x.step ? "done" : i + 1 === x.step ? "now" : "next" },
-                el("span", null, i + 1 < x.step ? "✓" : i + 1 === x.step ? "→" : "○"),
-                el("span", null, s),
-              ),
-            ),
-          ),
-          !ended(x) && strip(x),
-        ),
-      x.id &&
-        el(
-          "ul",
-          { class: "facts" },
-          x.refs.map((r) => el("li", null, inline(r))),
-          x.unsaved != null &&
-            el(
-              "li",
-              null,
-              el("b", { class: x.unsaved ? "bad" : "good" }, x.unsaved ? "! " : "✓ "),
-              x.unsaved
-                ? `${count(x.unsaved, "file")} not committed in ${folder}`
-                : `Nothing unsaved in ${folder}`,
-            ),
-          x.helpers > 0 && el("li", null, count(x.helpers, "companion session")),
-        ),
-      el(
-        "div",
-        { class: "foot" },
-        x.open &&
-          el(
-            "button",
-            { class: "link", onclick: () => post("select", { session: x.session }) },
-            "Open terminal",
-          ),
-        x.id &&
-          !ended(x) &&
-          !sent &&
-          el(
-            "button",
-            {
-              class: "link",
-              onclick: (e) => {
-                if (e.target.dataset.sure) finish(x, "dismiss", "Dropped. It is in Done.");
-                else {
-                  e.target.dataset.sure = 1;
-                  e.target.textContent = "Drop it, no result";
-                }
-              },
-            },
-            "Drop task",
-          ),
-      ),
-      messages.length > 0 &&
-        el(
-          "details",
-          { open: saved("log") === "1", ontoggle: (e) => saved("log", e.target.open ? "1" : "") },
-          el("summary", null, `What was said (${messages.length})`),
-          messages.map((m) =>
-            el(
-              "div",
-              { class: m.author },
-              `${clock(m.at)}  ${m.author === "user" ? (m.kind === "autopilot" ? "Autopilot" : "You") : m.author === "hub" ? "Hub" : "Agent"}`,
-              markdown(m.text),
-            ),
-          ),
-        ),
-    ),
+    el("article", null, header(x), mainCard(x), about(x)),
   );
+  if (lost)
+    for (const node of $("task").querySelectorAll(".card button, .card textarea, .bar button"))
+      node.disabled = true;
   tick();
 }
+
 function draw(force) {
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
-    now = everything().find((x) => key(x) === chosen),
-    opened = !now && state.now.find((x) => `s${x.session}` === chosen);
-  const adding = chosen === "new";
-  if (adding && $("new").hidden) prepare();
-  $("new").hidden = !adding;
-  $("task").hidden = adding;
-  $("add").setAttribute("aria-current", adding);
+    known = [...other, ...state.now, ...state.sessions],
+    found = known.find((x) => key(x) === chosen),
+    opened = !found && state.now.find((x) => `s${x.session}` === chosen);
   if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
-  if (now) {
-    shown = now;
-    if (sent && now.needs && Date.now() > sent.until + 1500) sent = null;
+  if (found) {
+    shown = found;
+    if (sent && found.needs && Date.now() > sent.until + 1500) sent = null;
   } else if (!chosen || !sent) shown = null;
-  const list = JSON.stringify([state, done, find, tab, space, chosen, minute]),
+  $("trouble").hidden = !lost && !state.trouble;
+  $("trouble").replaceChildren(
+    ...(lost
+      ? inline(
+          `**No connection to the hub.** ${loaded ? `This page shows the data of ${clock(loaded)}. ` : ""}Type \`agent-hub open\` in a terminal.`,
+        )
+      : [state.trouble]),
+  );
+  const list = JSON.stringify([state, rows, find, tab, space, chosen, minute, lost]),
     task = JSON.stringify([
       shown,
       sent?.text,
       sent && Date.now() < sent.until,
-      waits(space).map(key),
+      waiting().map(key),
+      state.now.filter((x) => x.pick).map(key),
       minute,
+      lost,
     ]);
   if (list !== drawn[0]) {
     drawList();
@@ -894,45 +1241,55 @@ function draw(force) {
 function open(to, replace) {
   chosen = to;
   sent = null;
+  dropping = "";
+  current = 0;
   if (location.hash.slice(1) !== to)
     history[replace ? "replaceState" : "pushState"](
-      { inside: !replace },
+      { inside: !replace || history.state?.inside },
       "",
       to ? `#${to}` : location.pathname,
     );
   document.activeElement?.blur();
   draw(true);
+  if (to) load(); // the messages of a task come only when it is open
   $("task").scrollTop = 0;
   document.querySelector(".row[aria-current=true]")?.scrollIntoView({ block: "nearest" });
 }
 const leave = () => (history.state?.inside ? history.back() : open(""));
 addEventListener("popstate", () => {
-  chosen = location.hash.slice(1);
-  sent = null;
-  load().then(() => draw(true));
+  if ($("new").open) return $("new").close();
+  if (location.hash.slice(1) === chosen) return;
+  open(location.hash.slice(1), true);
 });
 async function turn(to) {
   tab = to;
   find = $("find").value = "";
+  limit = 50;
   await load();
-  if (!narrow.matches) open(order()[0] ? key(order()[0]) : "", true);
+  $("list").scrollTop = 0;
+  if (!narrow.matches && order()[0]) open(key(order()[0]), true);
+}
+function clearFind() {
+  find = $("find").value = "";
+  load();
 }
 
 function tick() {
-  for (const node of document.querySelectorAll("[data-at][data-text]")) {
-    const left = Math.ceil(node.dataset.at - Date.now() / 1000);
-    node.textContent = `${node.dataset.text} ${left > 0 ? `in ${left} s` : "now"}`;
+  for (const node of document.querySelectorAll(".tick")) {
+    const left = Math.ceil(node.dataset.at - now());
+    node.textContent = left > 0 ? `in ${left} s` : "now";
   }
-  for (const bar of document.querySelectorAll("[data-end]"))
-    bar.style.width = `${Math.min(100, Math.max(0, (bar.dataset.end - Date.now() / 1000) * 10))}%`;
+  for (const bar of document.querySelectorAll(".drain"))
+    bar.style.width = `${Math.min(100, Math.max(0, (bar.dataset.end - now()) * 10))}%`;
 }
+// A popover is also above an open dialog.
 function note(text) {
-  $("note").textContent = text;
-  $("note").hidden = false;
+  const box = $("note");
+  if (box.matches(":popover-open")) box.hidePopover();
+  box.textContent = text;
+  box.showPopover();
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => {
-    $("note").hidden = true;
-  }, 5000);
+  noteTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), 5000);
 }
 async function post(name, data) {
   try {
@@ -946,83 +1303,189 @@ async function post(name, data) {
     await load();
     return reply;
   } catch (e) {
-    note(e.message);
+    note(e instanceof TypeError ? "No connection to the hub." : e.message);
     await load();
     return false;
   }
 }
+// A second push of the same button must not do the same thing twice.
+const busy = new Set();
+async function once(x, run) {
+  if (busy.has(key(x))) return;
+  busy.add(key(x));
+  try {
+    await run();
+  } finally {
+    busy.delete(key(x));
+  }
+}
 // The page stays on the task after every action. Only the user moves on.
-function stay(text, undo) {
+function stay(x, text, undo) {
+  if (chosen !== key(x)) return note(text); // the user is at a different task already
   sent = { text, undo, until: Date.now() + (undo ? 3600 : 0) };
   document.activeElement?.blur();
   draw(true);
   if (undo) setTimeout(() => draw(), 3700);
 }
-async function finish(x, action, text) {
-  if (await post(action, { task: x.id })) stay(text);
-}
-async function reply(x, { text = "", answers, undo }) {
-  if (!answers && !text.trim()) return;
-  const to = key(x),
-    seen = x.needs === "terminal" ? x.text : "";
-  if (
-    !(await (x.id
-      ? post("answer", { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo })
-      : post("say", { session: x.session, seen, text })))
-  )
-    return;
-  if (x.id && !x.open) await post("continue", { task: x.id });
-  for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
-  saved("drafts", JSON.stringify(drafts));
-  delete picks[to];
-  stay(
-    answers ? `Sent ${answers.length} answers.` : `Sent: ${text}`,
-    undo && x.question
-      ? async () => {
-          if (await post("undo", { task: x.id })) {
-            sent = null;
-            draw(true);
-          }
-        }
-      : null,
-  );
-}
+const finish = (x, action, text) =>
+  once(x, async () => (await post(action, { task: x.id })) && stay(x, text));
+// typed: the text comes from the user, not from a button that asks the agent for something.
+const reply = (x, { text = "", answers, undo, typed }) =>
+  once(x, async () => {
+    const to = key(x),
+      asked = x.question && `${to}/${x.question.id}`,
+      seen = x.needs === "terminal" ? x.text : "";
+    undo &&= x.open; // a new session starts with the answer
+    const data = x.id
+      ? { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo }
+      : { session: x.session, seen, text };
+    if (!(await post(x.id ? "answer" : "say", data))) return;
+    if (x.id && !x.open) await post("continue", { task: x.id });
+    if (typed || answers) {
+      for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
+      saved("drafts", JSON.stringify(drafts));
+    }
+    delete picks[asked];
+    const back = async () => {
+      if (!(await post("undo", { task: x.id }))) return;
+      sent = null;
+      if (answers) picks[asked] = answers;
+      current = answers?.length || 0;
+      draw(true);
+    };
+    stay(
+      x,
+      answers ? `Sent ${answers.length} answers.` : DID.get(text) || `Sent: ${text}`,
+      undo && x.question && back,
+    );
+  });
 const SIMPLER =
   "I do not understand the question. Explain it in simple words with one example, then ask it again.";
 const ASK_HERE =
   "Ask me this question again with agent-hub need, so that I can select an answer on the page. This is not an answer.";
+const RESULT =
+  "This task looks finished. If it is, clean up git by the rules of the repository, then run agent-hub finish with the result. If it is not, say what is left with agent-hub wait or agent-hub need. This is not an approval of a new step.";
+const CLEAN =
+  "Clean up git for this task by the rules of the repository: the worktree, the local branch and the remote branch. Ask me before you discard work or use force. Then run agent-hub finish again with the same result.";
+const DID = new Map([
+  [SIMPLER, "Asked for a simpler question."],
+  [ASK_HERE, "The agent asks again on this page."],
+  [RESULT, "Asked for the result."],
+  [CLEAN, "Asked the agent to clean up."],
+]);
+// Who writes or selects an answer decides: autopilot must not be faster.
+function decide(x) {
+  if (!x.pick) return;
+  x.pick = null;
+  document
+    .querySelector(".pilotbox")
+    ?.replaceWith(el("p", { class: "after" }, "Autopilot is off for this task. You decide."));
+  post("autopilot", { task: x.id, on: false });
+}
 const explain = (x) => reply(x, { text: SIMPLER, undo: true });
 const pilot = (x) => post("autopilot", { task: x.id, on: !x.autopilot });
-async function load() {
+
+// What the page needs besides the state: the rows of a search or of Done, and all messages of the open task.
+const wanted = () => {
+  const done = { limit, space, project, failed: failed ? 1 : "" };
+  return [
+    find
+      ? `tasks?${new URLSearchParams({ text: find })}`
+      : tab === "done"
+        ? `done?${new URLSearchParams(done)}`
+        : "",
+    /^t\d+$/.test(chosen) ? `tasks?task=${chosen.slice(1)}` : "",
+  ];
+};
+async function read() {
   try {
-    const r = await fetch("/api/state", { headers: tag ? { "If-None-Match": tag } : {}, cache: "no-store" });
+    const r = await fetch("/api/state", {
+      headers: tag ? { "If-None-Match": tag } : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
     if (r.status === 200) {
-      tag = r.headers.get("ETag");
-      const version = state.version;
+      const { version } = state;
       state = await r.json();
+      tag = r.headers.get("ETag");
       renewed ||= !!version && version !== state.version;
-      $("version").textContent = `agent-hub ${state.version}`;
     } else if (r.status !== 304) throw new Error();
-    const tasks = async (query) => {
-        const r = await fetch(`/api/tasks?${new URLSearchParams(query)}`);
-        return r.ok ? r.json() : [];
-      },
-      asked = find;
-    const rows = listed() ? await tasks({ text: find }) : [];
-    if (asked !== find) return; // the next letter has its own request
-    done = rows;
-    other =
-      /^t\d+$/.test(chosen) && ![...state.now, ...done].some((x) => key(x) === chosen)
-        ? await tasks({ task: chosen.slice(1) })
-        : [];
+    loaded = now();
+    lost = false;
+    const more = wanted();
+    if (r.status === 200 || got !== more.join()) {
+      got = "";
+      const answers = await Promise.all(
+        more.map((path) => path && fetch(`/api/${path}`).then((r) => r.ok && r.json())),
+      );
+      if (wanted().join() !== more.join()) return; // the next letter or click has its own request
+      rows = !answers[0] ? NOTHING : find ? { ...NOTHING, tasks: answers[0] } : answers[0];
+      other = answers[1] || [];
+      got = more.join();
+    }
   } catch {
-    tag = "";
-    state = { ...state, trouble: "The hub server does not answer. Run agent-hub open again." };
+    tag = got = "";
+    lost = now() - loaded > 3; // an update takes less
   }
   // After an update, but not under the hands of the user: letters outside a field are commands.
-  if (renewed && !document.activeElement?.matches("input, textarea, select")) return location.reload();
+  if (renewed && !$("new").open && !document.activeElement?.matches("input, textarea, select"))
+    return location.reload();
   draw();
 }
+// One request at a time. A call during a request gets the next one, thus it sees its own change.
+let running = null,
+  queued = null;
+function load() {
+  if (running) {
+    queued ||= running.then(() => {
+      queued = null;
+      return load();
+    });
+    return queued;
+  }
+  running = read().finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+// The server says when the state changed. Without its stream, the page asks each 1.5 seconds.
+let stream = null,
+  heard = 0,
+  tried = 0;
+const hear = () => {
+  heard = Date.now();
+  if (!lost) loaded = now();
+};
+function listen() {
+  stream?.close();
+  stream = null;
+  heard = 0;
+  if (document.hidden) return;
+  tried = Date.now();
+  stream = new EventSource("/api/events");
+  stream.onmessage = (e) => {
+    hear();
+    if (e.data !== tag) load();
+  };
+  stream.addEventListener("ping", hear);
+  stream.onerror = () => {
+    heard = 0;
+    load();
+  };
+}
+document.addEventListener("visibilitychange", () => {
+  listen();
+  if (!document.hidden) load();
+});
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - heard > 7000) {
+    load();
+    if (Date.now() - tried > 10000) listen();
+  } else if (renewed) load();
+  else draw(); // "3 min" changes with the time only
+}, 1500);
 
 $("find").oninput = () => {
   find = $("find").value.trim();
@@ -1032,32 +1495,19 @@ $("find").onkeydown = (e) => {
   if (e.key === "Enter" && order()[0]) open(key(order()[0]));
 };
 
-// A new task: the text fills the fields that the user did not change.
-async function prepare() {
-  setup = await (await fetch("/api/start")).json();
-  const names = (id, all) => $(id).replaceChildren(...all.map((name) => el("option", { value: name })));
-  names(
-    "projects",
-    setup.projects.map((p) => p.name),
-  );
-  names("workspaces", setup.workspaces);
-  if (!$("project").value) $("project").value = saved("project");
-  fill();
-  $("text").focus();
-}
-const named = (name) => setup.projects.find((p) => p.name === name.trim());
-const team = () => $("new").elements.crew.value === "team";
-const others = () =>
-  $("also")
-    .value.split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
+// A new task. The page guesses the fields from the text. "over" has the fields that the user changed.
+let setup = null,
+  over = {},
+  picker = "",
+  words = "", // in the search field of a picker
+  starting = false;
+const named = (name) => setup.projects.find((p) => p.name === name);
 function mentioned(text) {
   const plain = (name) => name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   let rest = text.toLowerCase();
   const places = [];
   // The longest name first: "shop" is not a second repository in "shop-api".
-  for (const { name } of [...setup.projects].sort((a, b) => b.name.length - a.name.length)) {
+  for (const { name } of setup.projects.toSorted((a, b) => b.name.length - a.name.length)) {
     const at = rest.search(new RegExp(`(?<![\\w-])${plain(name)}(?![\\w-])`));
     if (at < 0) continue;
     places.push([at, name]);
@@ -1072,148 +1522,352 @@ function short(text) {
     .replace(/^[^:]{0,20}(team|команд[уа])[^:]{0,20}:\s*/i, "");
   return line.length <= 32 ? line : line.slice(0, 33).replace(/\s+\S*$/, "");
 }
-function fill() {
-  if (!setup) return;
+function guess() {
   const text = $("text").value,
     names = mentioned(text),
-    set = (id, value) => {
-      if (!touched.has(id)) $(id).value = value;
-    };
-  if (names.length) set("project", names[0]);
-  set("also", names.filter((name) => name !== $("project").value).join(", "));
-  if (!touched.has("crew"))
-    $("new").elements.crew.value = /(?<!\p{L})(team|собери команду|команд[ау] агентов)(?!\p{L})/iu.test(text)
-      ? "team"
-      : "";
-  const home = named($("project").value);
-  set("workspace", (team() && short(text)) || home?.workspace || "");
-  agents();
-  explainPlan();
+    project = over.project ?? names[0] ?? (named(saved("project")) ? saved("project") : ""),
+    also = (over.also ?? names).filter((name) => name !== project),
+    team = over.team ?? /(?<!\p{L})(team|собери команду|команд[ау] агентов)(?!\p{L})/iu.test(text),
+    used = [project, ...also].filter(Boolean),
+    unknown = used.find((name) => !named(name)),
+    // A private repository takes only agents of its account.
+    only = used.map(named).find((p) => p && setup.private.includes(p.space))?.space,
+    home = only || named(project)?.space,
+    account = (l) => l.split(" ")[1],
+    allowed = setup.launch.filter((l) => !only || account(l) === only),
+    launch =
+      [over.launch, saved(`launch ${home || ""}`)].find((l) => allowed.includes(l)) ||
+      allowed.find((l) => account(l) === home) ||
+      allowed[0] ||
+      "",
+    workspace = over.workspace || (team && short(text)) || named(project)?.workspace || project;
+  const fault = unknown
+    ? `“${unknown}” is not in your project folders.`
+    : !text.trim()
+      ? "Write what must be done."
+      : !project
+        ? "Select a repository."
+        : !launch
+          ? "config.json has no agent for this repository."
+          : "";
+  return {
+    text,
+    project,
+    also,
+    team,
+    only,
+    home,
+    launch,
+    workspace,
+    unknown,
+    fault,
+    fresh: !setup.workspaces.includes(workspace),
+  };
 }
-function agents() {
-  const used = [$("project").value, ...others()].map(named).filter(Boolean),
-    only = used.find((p) => setup.private.includes(p.space))?.space,
-    to = only || used[0]?.space,
-    was = touched.has("launch") ? $("launch").value : saved(`launch ${to || ""}`);
-  const all = setup.launch
-    .filter((l) => !only || l.split(" ")[1] === only)
-    .sort((a, b) => (b.split(" ")[1] === to) - (a.split(" ")[1] === to));
-  $("launch").replaceChildren(
-    ...all.map((l) => {
-      const [kind, account, router] = l.split(" ");
-      return el(
-        "option",
-        { value: l, selected: l === was },
-        `${kind[0].toUpperCase() + kind.slice(1)} ${account}${router ? ` · ${router.replace("router/", "")}` : ""}`,
-      );
-    }),
+const agentName = (launch) => {
+  const [kind, account, router] = launch.split(" ");
+  return launch && `${title(kind)} ${account}${router ? ` · ${router.replace("router/", "")}` : ""}`;
+};
+const FIELDS = [
+  ["team", "Who", "Who does it", (g) => (g.team ? "A team" : "One agent")],
+  ["project", "In", "Repository", (g) => g.project || "?"],
+  ["also", "Also", "More repositories", (g) => g.also.join(", ")],
+  ["launch", "Agent", "Agent", (g) => agentName(g.launch) || "?"],
+  [
+    "workspace",
+    "Workspace",
+    "agterm workspace",
+    (g) => g.workspace + (g.workspace && g.fresh ? " (new)" : ""),
+  ],
+];
+function choices(g) {
+  const typed = words.trim(),
+    has = (name) => name.toLowerCase().includes(typed.toLowerCase()),
+    names = setup.projects.map((p) => p.name).filter(has),
+    closed = (name) => setup.private.includes(named(name).space) && `Only agents of ${named(name).space}`,
+    unknown = { text: `Use “${typed}”`, why: "No project folder has this name.", value: typed };
+  // text, value, why, on, off
+  return {
+    team: () => [
+      { text: "One agent", value: false, on: !g.team, why: "One session does the full task." },
+      {
+        text: "A team",
+        value: true,
+        on: g.team,
+        why: "A lead starts workers as companion sessions. Only the lead asks you.",
+      },
+    ],
+    project: () => [
+      ...names.map((name) => ({ text: name, value: name, on: name === g.project, why: closed(name) })),
+      ...(names.length ? [] : [unknown]),
+    ],
+    also: () =>
+      names
+        .filter((name) => name !== g.project)
+        .map((name) => ({
+          text: name,
+          on: g.also.includes(name),
+          why: closed(name),
+          value: g.also.includes(name) ? g.also.filter((n) => n !== name) : [...g.also, name],
+        })),
+    launch: () =>
+      setup.launch.map((l) => {
+        const off = g.only && l.split(" ")[1] !== g.only;
+        return {
+          text: agentName(l),
+          value: l,
+          on: l === g.launch,
+          off,
+          why: off && `A repository of this task is ${g.only}.`,
+        };
+      }),
+    workspace: () => [
+      ...setup.workspaces.filter(has).map((name) => ({ text: name, value: name, on: name === g.workspace })),
+      ...(typed && !setup.workspaces.includes(typed)
+        ? [{ text: `New workspace “${typed}”`, value: typed, why: "agterm creates it." }]
+        : []),
+    ],
+  }[picker]();
+}
+function closePicker() {
+  const was = picker;
+  picker = words = "";
+  fill();
+  $("chips").querySelector(`[data-field="${was}"]`)?.focus();
+}
+function drawPicker() {
+  const g = guess(),
+    many = picker === "also";
+  const list = () =>
+    choices(g).map((c) =>
+      el(
+        "button",
+        {
+          type: "button",
+          "aria-pressed": `${!!c.on}`,
+          disabled: c.off,
+          onclick: () => {
+            over[picker] = c.value;
+            if (!many) return closePicker();
+            fill();
+            $("picks").querySelector("input").focus();
+          },
+        },
+        el("span", null, c.on ? "✓" : ""),
+        el("span", null, c.text),
+        c.why && el("small", null, c.why),
+      ),
+    );
+  const box = el("div", { class: "choices" }, list());
+  $("picks").replaceChildren(
+    el(
+      "div",
+      { class: "titlebar" },
+      el("span", { class: "small dim" }, FIELDS.find((f) => f[0] === picker)[2]),
+      over[picker] !== undefined &&
+        button(
+          "link",
+          () => {
+            delete over[picker];
+            closePicker();
+          },
+          "Use the guess",
+        ),
+      button("link", closePicker, "Done"),
+    ),
+    ["project", "also", "workspace"].includes(picker)
+      ? el("input", {
+          "aria-label": "Find or write a name",
+          placeholder: picker === "workspace" ? "Find, or name a new one" : "Find a repository",
+          autocomplete: "off",
+          value: words,
+          oninput: (e) => {
+            words = e.target.value;
+            box.replaceChildren(...list());
+          },
+          onkeydown: (e) => {
+            if (e.key !== "Enter" || e.metaKey) return;
+            e.preventDefault();
+            box.querySelector("button:not(:disabled)")?.click();
+          },
+        })
+      : "",
+    box,
   );
 }
-// Says what Start does, or what is missing.
-function explainPlan() {
+function fill() {
   if (!setup) return;
-  const place = $("workspace").value.trim(),
-    unknown = [$("project").value, ...others()].find((name) => name.trim() && !named(name)),
-    missing = !$("text").value.trim()
-      ? "Write what must be done."
-      : unknown
-        ? `“${unknown.trim()}” is not in your project folders.`
-        : !named($("project").value)
-          ? "Select a repository."
-          : "";
-  $("new").querySelector(".go").disabled = !!missing;
+  const g = guess();
+  $("chips").replaceChildren(
+    ...FIELDS.map(([name, label, long, value]) =>
+      el(
+        "button",
+        {
+          type: "button",
+          "data-field": name,
+          "aria-expanded": `${picker === name}`,
+          "aria-label": `${long}: ${value(g) || "none"}. Change`,
+          class: `chip${over[name] !== undefined ? " set" : ""}${
+            g.unknown &&
+            (name === "also" ? g.also : name === "project" ? [g.project] : []).includes(g.unknown)
+              ? " bad"
+              : ""
+          }`,
+          onclick: () => {
+            if (picker === name) return closePicker();
+            picker = name;
+            words = "";
+            fill();
+            (
+              $("picks").querySelector("input, [aria-pressed=true]") ||
+              $("picks").querySelector(".choices button")
+            )?.focus();
+          },
+        },
+        value(g) ? [el("span", null, `${label} `), value(g)] : "+ Repository",
+      ),
+    ),
+  );
+  $("picks").hidden = !picker;
+  if (picker) drawPicker();
+  $("plan").className = g.unknown ? "bad" : "dim";
   $("plan").textContent =
-    missing ||
-    `${$("launch").selectedOptions[0]?.text} starts in ${$("project").value}, in the ${
-      !place || setup.workspaces.includes(place) ? "" : "new "
-    }workspace “${place || named($("project").value).workspace}”.${team() ? " It leads the team." : ""}`;
+    g.fault ||
+    `Start opens ${agentName(g.launch)} in ${[g.project, ...g.also].join(", ")}, in the ${g.fresh ? "new " : ""}workspace “${g.workspace}”.${
+      g.team ? " It leads a team." : ""
+    }${$("pilot").checked ? " Autopilot is on." : ""}`;
+  $("start").disabled = starting || !!g.fault;
+}
+const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
+async function compose() {
+  if ($("new").open) return;
+  history.pushState({ dialog: true, inside: history.state?.inside }, "");
+  $("new").showModal();
+  $("text").focus();
+  $("text").setSelectionRange(-1, -1);
+  try {
+    setup = await (await fetch("/api/start")).json();
+    fill();
+  } catch {
+    $("plan").textContent = "No connection to the hub.";
+  }
 }
 $("text").value = saved("new");
-$("new").oninput = (e) => {
-  if (e.target.id === "text") saved("new", e.target.value);
-  else touched.add(e.target.name || e.target.id);
-  if (e.target.id === "launch" || e.target.id === "workspace") explainPlan();
-  else fill();
+markDraft();
+$("text").oninput = () => {
+  saved("new", $("text").value);
+  markDraft();
+  picker = words = "";
+  fill();
 };
-$("add").onclick = () => open("new");
-$("leave").onclick = leave;
-$("new").onsubmit = async (e) => {
+$("pilot").onchange = fill;
+$("add").onclick = compose;
+for (const id of ["new", "help"]) {
+  $(id).onmousedown = (e) => e.target === $(id) && $(id).close();
+  $(id).querySelector(".leave").onclick = () => $(id).close();
+}
+$("new").oncancel = (e) => {
+  if (!picker) return;
   e.preventDefault();
-  const home = named($("project").value),
-    begun = await post("begin", {
-      text: $("text").value,
-      project: home.path,
-      also: others().map((name) => named(name).path),
-      launch: $("launch").value,
-      workspace: $("workspace").value,
-      team: team(),
-      autopilot: $("pilot").checked,
-    });
-  if (!begun) return;
-  saved("project", home.name);
-  saved(`launch ${home.space || ""}`, $("launch").value);
+  closePicker();
+};
+$("new").onclose = () => {
+  picker = words = "";
+  if (history.state?.dialog) history.back();
+};
+$("new").querySelector("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const g = guess();
+  if (starting || g.fault) return;
+  starting = true;
+  fill();
+  const begun = await post("begin", {
+    text: g.text,
+    project: named(g.project).path,
+    also: g.also.map((name) => named(name).path),
+    launch: g.launch,
+    workspace: g.workspace,
+    team: g.team,
+    autopilot: $("pilot").checked,
+  });
+  starting = false;
+  if (!begun) return fill();
+  saved("project", g.project);
+  saved(`launch ${g.home || ""}`, g.launch);
   saved("new", "");
-  $("new").reset();
   $("text").value = "";
-  touched.clear();
+  $("pilot").checked = false;
+  over = {};
+  markDraft();
+  tab = "now";
+  // The entry of the dialog in the history becomes the entry of the task.
+  history.replaceState({ inside: true }, "");
+  $("new").close();
   open(`t${begun.task}`, true);
   note("Started. The agent takes the task when it is ready.");
 };
 
+const KEYS = [
+  ["1 to 9", "Select an answer"],
+  ["Enter", "Send the answers, or open the next task"],
+  ["u", "Undo the answer"],
+  ["r", "Write to the agent"],
+  ["e", "Ask for a simpler question"],
+  ["a", "Autopilot on or off for this task"],
+  ["o", "Show the terminal"],
+  ["j k", "Next or previous task"],
+  ["n", "New task"],
+  ["/", "Find a task"],
+  ["d", "Open or finished tasks"],
+  ["Esc", "Close, or go back"],
+];
+$("help")
+  .querySelector("dl")
+  .append(...KEYS.flatMap(([k, text]) => [el("dt", null, kbd(k)), el("dd", null, text)]));
+$("keys").onclick = () => $("help").showModal();
 addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.metaKey && $("new").contains(e.target)) {
+    e.preventDefault();
+    return $("new").querySelector("form").requestSubmit();
+  }
+  if ($("new").open || $("help").open) return;
   if (e.target.matches?.("input, textarea, select")) {
     if (e.key === "Escape") {
-      if (e.target.id === "find") {
-        find = e.target.value = "";
-        load();
-      }
+      if (e.target.id === "find") clearFind();
       e.target.blur();
       draw(true);
-    }
-    if (e.key === "Enter" && e.metaKey && $("new").contains(e.target)) {
-      e.preventDefault();
-      $("new").requestSubmit();
     }
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.repeat && !/^([jk]|Arrow.*)$/.test(e.key)) return;
   const x = shown,
     all = order(),
     at = all.findIndex((y) => key(y) === chosen),
     go = (y) => y && open(key(y), true);
-  if (/^[1-9]$/.test(e.key) && x && !sent) {
-    const sections = [...document.querySelectorAll(".decide")],
-      free = sections.findIndex((_, i) => !picks[chosen]?.[i]);
-    sections[free]?.querySelectorAll(".options button")[e.key - 1]?.click();
-  } else if (e.key === "Enter" && e.target === document.body) ($("next") || $("sendall"))?.click();
+  if (/^[1-9]$/.test(e.key))
+    document.querySelectorAll(x?.question && !sent ? ".current .opt" : ".card .opt")[e.key - 1]?.click();
+  else if (e.key === "Enter" && e.target === document.body) ($("next") || $("sendall"))?.click();
+  else if (e.key === "u") $("undo")?.click();
   else if (e.key === "j" || e.key === "ArrowDown") go(all[at + 1]);
   else if (e.key === "k" || e.key === "ArrowUp") go(all[at - 1]);
-  else if (e.key === "r") document.querySelector("[data-say]")?.focus();
-  else if (e.key === "e" && x?.needs === "question" && !sent) explain(x);
+  else if (e.key === "r") document.querySelector(".current [data-say], [data-say]")?.focus();
+  else if (e.key === "e" && x?.needs === "question" && x.reachable && !sent) explain(x);
   else if (e.key === "a" && x?.id && !ended(x)) pilot(x);
-  else if (e.key === "o" && x?.open) post("select", { session: x.session });
+  else if (e.key === "o" && x?.open) show(x);
   else if (e.key === "/") $("find").focus();
-  else if (e.key === "n") open("new");
+  else if (e.key === "n") compose();
+  else if (e.key === "?") $("help").showModal();
   else if (e.key === "d") turn(tab === "now" ? "done" : "now");
-  else if (e.key === "Escape" && (chosen === "new" || (narrow.matches && x))) leave();
+  else if (e.key === "Escape" && find) clearFind();
+  else if (e.key === "Escape" && narrow.matches && x) leave();
   else return;
   e.preventDefault();
 });
-$("keys").append(
-  ...[
-    ["1 2", "answer"],
-    ["r", "write"],
-    ["a", "autopilot"],
-    ["o", "terminal"],
-    ["j k", "move"],
-    ["/", "find"],
-    ["n", "new"],
-    ["d", "done"],
-  ].map(([k, t]) => el("span", null, `${k} ${t}`)),
-);
+
 load().then(() => {
-  const first = waits(space)[0];
+  const first = waiting()[0];
   if (!chosen && first && !narrow.matches) open(key(first), true);
 });
-setInterval(load, 1500);
+listen();
 setInterval(tick, 1000);
