@@ -1316,6 +1316,7 @@ function shownNow() {
   }
 }
 function open(to, replace) {
+  if ($("new").open) return; // the user writes a new task: the focus and the history belong to the window
   chosen = to;
   sent = null;
   dropping = "";
@@ -1779,8 +1780,9 @@ function drawPicker() {
   );
 }
 function fill() {
-  if (!setup) return;
-  const g = guess(),
+  if (!setup || !$("new").open) return;
+  const focused = $("chips").querySelector(":focus")?.dataset.field,
+    g = guess(),
     // A selected agent that the repository does not take has no effect.
     set = (name) => over[name] !== undefined && (name === "also" || over[name] === g[name]);
   $("chips").replaceChildren(
@@ -1814,6 +1816,7 @@ function fill() {
       ),
     ),
   );
+  if (focused) $("chips").querySelector(`[data-field="${focused}"]`)?.focus();
   $("picks").hidden = !picker;
   if (picker) drawPicker();
   $("plan").className = g.unknown ? "bad" : "dim";
@@ -1866,6 +1869,7 @@ function drawSimilar(tasks) {
 }
 // The entry of the window in the history becomes the entry of the task.
 function goTo(task) {
+  if (!$("new").open) return open(task);
   if (task === chosen) return $("new").close();
   history.replaceState({ inside: true }, "");
   $("new").close();
@@ -1889,6 +1893,7 @@ async function compose(found) {
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
+  fill(); // not the fields of the last draft
   // A report opens at its first line, which has the sentence of the user.
   const at = found ? 0 : $("text").value.length;
   $("text").focus();
@@ -1897,7 +1902,7 @@ async function compose(found) {
   try {
     setup = await (await fetch("/api/start")).json();
     if (report) over.project ??= setup.projects.find((p) => p.path.endsWith("/agent-hub"))?.name || "";
-    fill();
+    if (!picker) fill(); // the user writes in the search field of a list
   } catch {
     $("plan").textContent = "No connection to the hub.";
   }
@@ -1913,9 +1918,10 @@ $("text").oninput = () => {
 $("pilot").onchange = fill;
 $("add").onclick = () => compose();
 for (const id of ["new", "help"]) {
-  // No return value: false would stop the click, and then no field in the window gets the focus.
+  // Only a click on a field moves the focus. Without it, Backspace goes back in WebKit and closes the window.
   $(id).onmousedown = (e) => {
     if (e.target === $(id)) $(id).close();
+    else if (!e.target.closest("textarea, input:not([type=checkbox])")) e.preventDefault();
   };
   $(id).querySelector(".leave").onclick = () => $(id).close();
 }
@@ -1936,8 +1942,11 @@ $("new").onclose = () => {
 };
 $("new").querySelector("form").onsubmit = async (e) => {
   e.preventDefault();
-  const g = guess();
+  const g = guess(),
+    found = report; // the user can close the window before the reply, and open it again
   if (starting || g.fault) return;
+  let closed = false;
+  $("new").addEventListener("close", () => (closed = true), { once: true });
   starting = true;
   fill();
   const begun = await post("begin", {
@@ -1949,25 +1958,29 @@ $("new").querySelector("form").onsubmit = async (e) => {
     team: g.team,
     workers: g.workers,
     autopilot: $("pilot").checked,
-    goal: report?.goal,
+    goal: found?.goal,
   });
   starting = false;
   if (!begun) return fill();
   saved(`launch ${g.home || ""}`, g.launch);
-  if (report) {
-    delete drafts[report.draft];
+  if (found) {
+    delete drafts[found.draft];
     saved("drafts", JSON.stringify(drafts));
   } else {
     saved("project", g.project);
-    saved("new", "");
-    $("text").value = "";
-    over = {};
+    // A draft that the user wrote after Start stays.
+    if (!report && $("text").value === g.text) {
+      saved("new", "");
+      $("text").value = "";
+      over = {};
+    }
   }
-  $("pilot").checked = false;
   markDraft();
+  note("Started. The agent takes the task when it is ready.");
+  if (closed && $("new").open) return fill(); // the user writes the next task
+  $("pilot").checked = false;
   tab = "now";
   goTo(`t${begun.task}`);
-  note("Started. The agent takes the task when it is ready.");
 };
 
 const KEYS = [
@@ -1989,7 +2002,7 @@ $("help")
   .append(...KEYS.flatMap(([k, text]) => [el("dt", null, kbd(k)), el("dd", null, text)]));
 $("keys").onclick = () => $("help").showModal();
 addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.metaKey && $("new").contains(e.target)) {
+  if (e.key === "Enter" && e.metaKey && $("new").open) {
     e.preventDefault();
     return $("new").querySelector("form").requestSubmit();
   }
@@ -1999,10 +2012,11 @@ addEventListener("keydown", (e) => {
       e.preventDefault();
       return closePicker();
     }
-    // In WebKit, a click on a button or a box takes the focus from the text and gives it to nothing.
+    // What the user types while a button has the focus goes to the text.
     const field = e.target.matches("textarea, input:not([type=checkbox])"),
-      push = e.key === " " && e.target.matches("button, input");
-    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !field && !push) $("text").focus();
+      push = e.key === " " && e.target.matches("button, input"),
+      types = e.key.length === 1 || e.key === "Backspace";
+    if (types && !e.metaKey && !e.ctrlKey && !field && !push) $("text").focus();
     return;
   }
   if ($("help").open) return;
