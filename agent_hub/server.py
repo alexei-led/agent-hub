@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from agent_hub import __version__, brief, config, log, term
+from agent_hub import __version__, brief, config, doctor, log, term
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
@@ -568,7 +568,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [TEAM] if body.get("team") else []
     space = accounts.owner(folder, []) or account
-    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more))
+    goal = str(body.get("goal") or "")
+    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
         store.works_in(task, config.checkout(path), path, "")
     store.recall(task, lambda row: not accounts.closed(row, agent))
@@ -640,7 +641,9 @@ def still_asks(session: str, seen: str | None) -> None:
         raise HubError("the question changed, read the new one first")
 
 
-def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[str, Any]:
+def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int = PORT) -> dict[str, Any]:
+    if name == "report":
+        return doctor.ask_for_fix(int(body["task"]), str(body["expected"]), port)
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
@@ -683,13 +686,14 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[s
 def page_said(body: dict[str, Any]) -> None:
     """What only the page knows: that it showed a question, and its own errors."""
     if body["what"] == "question.shown":
-        log.write("question.shown", task=int(body["task"]), q=int(body["q"]))
+        log.write("question.shown", task=int(body["task"]), q=int(body["q"]), by="page")
     elif body["what"] == "page.error":
         name, where = str(body.get("name")), str(body.get("where"))
         log.write(
             "page.error",
             name if re.fullmatch(r"[A-Za-z]*Error", name) else "Error",
             where=where if re.fullmatch(r"page\.js:\d+:\d+", where) else "",
+            by="page",
             every=60,
         )
 
@@ -821,7 +825,7 @@ def server(store: Store, port: int = PORT) -> Hub:
                     return self._json(200, {})
                 # A connection for each request: a slow agterm must not hold the connection of the snapshot.
                 with view.acting if name in TERMINAL else nullcontext(), closing(Store(store.path)) as own:
-                    done = act(own, name, asked, view.read_tree)
+                    done = act(own, name, asked, view.read_tree, hub.server_port)
                 if name in TERMINAL:
                     view.read_tree()
                     session = str(asked.get("session") or "")

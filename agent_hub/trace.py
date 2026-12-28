@@ -261,12 +261,12 @@ class Trace:
         pilot = "on" if task["autopilot"] else "off"
         return f"task {task['id']} · state {task['state']} · {task['kind']} · agent {agent}{process} · autopilot {pilot}"
 
-    def report(self) -> str:
+    def report(self, most: int = WAYS) -> str:
         ways = self.ways()
         parts = [self.header()]
-        if len(ways) > WAYS:
-            parts.append(f"({len(ways) - WAYS} older are not shown)")
-        parts += ways[-WAYS:] or ["no question and no message of yours yet"]
+        if len(ways) > most:
+            parts.append(f"({len(ways) - most} older are not shown)")
+        parts += ways[-most:] or ["no question and no message of yours yet"]
         faults = [line for line in self.lines if line["what"] in FAULTS][-WAYS:]
         if faults:
             parts.append("\n".join(["did not work, from the log:", *(f"  {fault(line)}" for line in faults)]))
@@ -279,10 +279,10 @@ def fault(line: Line) -> str:
     return f"{clock(line['at'])} {line['what']} {details}"
 
 
-def report(task_id: int) -> str:
+def report(task_id: int, ways: int = WAYS) -> str:
     store = open_store()
     try:
         with store.read_at_once():
-            return Trace(store, task_id, log.read(), time.time()).report()
+            return Trace(store, task_id, log.read(), time.time()).report(ways)
     finally:
         store.close()

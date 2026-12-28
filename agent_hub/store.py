@@ -248,15 +248,23 @@ class Store:
             return task_id
 
     def begin(
-        self, agent: Agent, text: str, project: str, space: str, autopilot: bool, more: str = ""
+        self,
+        agent: Agent,
+        text: str,
+        project: str,
+        space: str,
+        autopilot: bool,
+        more: str = "",
+        goal: str = "",
     ) -> int:
         """A task that the user starts on the page. agent has a session, but no conversation yet.
 
         more is what the user selected on the page: only the agent reads it.
+        goal: the text is long, and this says what the task is for.
         """
         now = time.time()
         first, _, rest = text.strip().partition("\n")
-        goal = rest if len(first) <= 80 else text
+        goal = goal or (rest if len(first) <= 80 else text)
         with self.write():
             cursor = self.db.execute(
                 "insert into task(title,goal,project,checkout,space,refs,kind,session,pane,conversation,account,"
