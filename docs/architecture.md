@@ -147,6 +147,7 @@ There is one database. `space` divides the tasks into personal and work tasks.
 | Failure | Result |
 |---|---|
 | The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
+| An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. `agent-hub open` replaces the old server. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
 | The session closes | The task moves to "Needs you". You can continue it. |
 | agterm does not answer | The page shows the error and the last known sessions. |

@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -10,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from agent_hub import brief, cli, config, hooks, term
+from agent_hub import __version__, brief, cli, config, hooks, term
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
-from agent_hub.server import server
+from agent_hub.server import Hub, server
 from agent_hub.store import Agent, HubError, Store
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -450,6 +451,69 @@ def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
     if "Host" in headers:  # a name that points here must not read the tasks either
         assert hub("GET", "/api/state", **headers)[0] == 403
     assert hub("POST", "/api/answer", body)[0] == 200
+
+
+def test_open_replaces_the_server_of_the_version_before_an_update(store, agterm, monkeypatch, tmp_path):
+    def serve(version: str, port: int) -> Hub:
+        monkeypatch.setattr("agent_hub.server.__version__", version)
+        running = server(store, port)
+        threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
+        return running
+
+    now = serve("0.0.1", 0)
+    port = now.server_port
+    monkeypatch.setattr(cli, "URL", f"http://127.0.0.1:{port}/")
+    monkeypatch.setattr("agent_hub.server.PAGE", tmp_path / "deleted")
+    agterm["S5"] = {**node("S5", ""), "name": "agent-hub"}
+
+    def ctl(*args):
+        nonlocal now
+        if args[:2] == ("session", "close"):
+            now.shutdown()
+            now.server_close()
+            del agterm[args[-1]]
+        elif args[:2] == ("session", "new"):
+            now = serve(__version__, port)
+            agterm["S6"] = {**node("S6", ""), "name": "agent-hub"}
+        return "S6\n"
+
+    monkeypatch.setattr(term, "ctl", ctl)
+    for _ in range(2):  # the second time, the server is current and stays
+        cli.open_hub()
+        assert "S5" not in agterm and "S6" in agterm and cli.serving() == __version__
+    now.shutdown()
+    now.server_close()
+
+
+def test_an_update_with_homebrew_keeps_the_installation(tmp_path):
+    root, opt = HUB.parents[1], tmp_path / "brew/opt/agent-hub"
+    env = {**os.environ, "HOME": str(tmp_path), "AGENT_HUB_CONFIG": str(tmp_path / "config.json")}
+    for folder in (".claude", ".pi/agent"):
+        (tmp_path / folder).mkdir(parents=True)
+
+    def run(command: Path, *args: str) -> str:
+        return subprocess.run(
+            [sys.executable, command, *args], env=env, check=True, capture_output=True, text=True
+        ).stdout
+
+    def brew(version: str) -> None:
+        keg = tmp_path / "brew/Cellar/agent-hub" / version
+        for part in ("agent_hub", "bin", "pi", "skills"):
+            shutil.copytree(root / part, keg / "libexec" / part)
+        (keg / "libexec/agent_hub/__init__.py").write_text(f'__version__ = "{version}"\n')
+        if opt.is_symlink():
+            shutil.rmtree(opt.resolve())
+            opt.unlink()
+        opt.parent.mkdir(exist_ok=True)
+        opt.symlink_to(keg)
+
+    brew("1.0.0")
+    run(opt / "libexec/bin/agent-hub", "install")
+    brew("1.1.0")
+    links = [path for path in tmp_path.rglob("agent-hub") if path.is_symlink() and path != opt]
+    assert len(links) == 4 and all(path.exists() for path in links)
+    assert run(tmp_path / ".local/bin/agent-hub", "--version") == "1.1.0\n"
+    assert "linked" not in run(tmp_path / ".local/bin/agent-hub", "install")
 
 
 def test_install_keeps_the_settings_and_files_of_the_user(tmp_path, monkeypatch):
