@@ -16,7 +16,7 @@ from pathlib import Path
 from agent_hub import __version__, brief, config, hooks, term
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import STAGES, Agent, HubError, Store
+from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store
 
 NAME = "agent-hub"
 URL = f"http://127.0.0.1:{PORT}/"
@@ -166,8 +166,10 @@ def parser() -> argparse.ArgumentParser:
     need.add_argument("--brief", help="a Markdown file with one or more decisions, or - for stdin")
     need.add_argument(
         "--only-user",
-        action="store_true",
-        help="autopilot must not answer: a permanent deletion, a cost, a release or a message to people",
+        choices=ONLY_USER,
+        default="",
+        help="autopilot must not answer, because of a "
+        + "; ".join(f"{k}: {v}" for k, v in ONLY_USER.items()),
     )
     wait = add("wait", "Say what outside the task it waits for; then end the turn.")
     wait.add_argument("reason")

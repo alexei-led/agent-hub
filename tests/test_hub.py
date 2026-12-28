@@ -120,11 +120,11 @@ def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
 @pytest.mark.parametrize(
     "options, on, only_user, seconds, taken",
     [
-        (["No", "Yes (Recommended) :: Squash"], True, False, 0, "Yes"),
-        (["No", "Yes (Recommended)"], True, False, 60, None),
-        (["No", "Yes (Recommended)"], False, False, 0, None),
-        (["No", "Yes (Recommended)"], True, True, 0, None),
-        (["No", "Yes"], True, False, 0, None),
+        (["No", "Yes (Recommended) :: Squash"], True, "", 0, "Yes"),
+        (["No", "Yes (Recommended)"], True, "", 60, None),
+        (["No", "Yes (Recommended)"], False, "", 0, None),
+        (["No", "Yes (Recommended)"], True, "release", 0, None),
+        (["No", "Yes"], True, "", 0, None),
     ],
     ids=["takes", "time-left", "off", "only-user", "no-recommendation"],
 )

@@ -385,6 +385,25 @@ h3 {
 .decide + .decide {
   margin-top: -12px;
 }
+.fuse {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 14px;
+  align-items: center;
+  margin-top: -6px;
+}
+.fuse div {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mark);
+}
+.fuse i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--you);
+  transition: width 1s linear;
+}
 .sent {
   background: var(--lift);
 }

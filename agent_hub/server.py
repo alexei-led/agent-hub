@@ -51,6 +51,10 @@ WHY = {
 REPOSITORY = re.compile(r"github\.com/[^/]+/([^/#?]+)")
 
 
+def notify(title: str, text: str) -> None:
+    term.ctl("notify", text.lstrip("-")[:200], f"--title={title}", "--target", OWN)
+
+
 class View:
     """What the page shows: the tasks, and the other sessions with an agent."""
 
@@ -111,10 +115,12 @@ class View:
             time.sleep(TREE_AGE)
             try:
                 with self.lock:
-                    self.store.steer()
+                    taken = self.store.steer()
                     state = self.state()
                 tasks = [task for task in state["now"] if task["needs"] and not task["pick"]]
                 if OWN:
+                    for title, answer in taken:
+                        notify(title, f"Autopilot answered: {answer}")
                     self.tell(tasks)
                 waits = tasks or [other for other in state["sessions"] if other["needs"]]
                 mark = "blocked" if waits else "idle"
@@ -136,7 +142,7 @@ class View:
                 text = f"{'Failed' if task['state'] == 'failed' else 'Finished'}: {task['note']}"
             else:
                 text = WHY[task["needs"]]
-            term.ctl("notify", text.lstrip("-")[:200], f"--title={task['title']}", "--target", OWN)
+            notify(task["title"], text)
 
     def _sessions(self) -> tuple[dict[str, dict[str, Any]], str]:
         at, known, _ = self.tree

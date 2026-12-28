@@ -71,9 +71,13 @@ EOF
 - An answer says what you will do. After ` :: ` say what happens then, also what it costs or breaks.
 - Recommend one answer when you have a reason. If a fact is missing, find it before you ask.
 - One small question: `agent-hub need 'Merge PR 34?' 'Merge (Recommended) :: Squash.' 'Wait' --context 'CI is green …'`.
-- Autopilot takes the recommended answers after 10 seconds if the user turned it on for this task. Add
-  `--only-user` if an answer deletes data for good, spends money, publishes a release or sends a message to
-  people. A commit, a push of your branch, a pull request and a request for a review are not such answers.
+- Autopilot takes the recommended answers after 10 seconds if the user turned it on for this task. So recommend an
+  answer when you can. Add `--only-user REASON` only for one of these reasons, else autopilot can never help:
+  - `deletion`: data is lost for good. A merged branch or a clean worktree is not.
+  - `cost`: money is spent.
+  - `release`: users get a new version or a deployment. A push, a pull request or a merge is not.
+  - `message`: a person gets a message. A request for a review is not.
+- Ask such a question alone, so that it does not hold back the others: first the ones for autopilot.
 
 To get notes on the lines of a plan or a draft, use `agtermctl review open FILE --cards cards.json --wait`;
 the hub shows that review too.

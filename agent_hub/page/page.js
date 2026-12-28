@@ -53,15 +53,26 @@ const waits = (to) =>
     .filter(stops)
     .filter((x) => mine(x, to))
     .sort((a, b) => a.since - b.since);
-const works = () => state.now.filter((t) => !stops(t) && mine(t));
+const soon = () => state.now.filter((t) => t.pick && mine(t)); // autopilot answers in some seconds
+const works = () => state.now.filter((t) => !stops(t) && !t.pick && mine(t));
 // Text that tick() keeps up to date: "Autopilot answers in 7 s".
 const countdown = (x, text) => el("span", { "data-at": x.pick[1], "data-text": text }, text);
+const ONLY_USER = {
+  deletion: "data is lost for good",
+  cost: "it costs money",
+  release: "users get a new version",
+  message: "a person gets a message",
+};
 const held = (x) =>
   x.autopilot && x.question && !x.pick
-    ? x.question.guarded
-      ? "Autopilot leaves this one to you: the agent marked it as a deletion, a cost, a release or a message to people."
-      : "Autopilot leaves this one to you: not every decision has a recommendation."
+    ? `Autopilot leaves this one to you: ${
+        x.question.guarded
+          ? ONLY_USER[x.question.guarded] || "the agent marked it for you"
+          : "not every decision has a recommendation"
+      }.`
     : "";
+const oneLine = (text) => text.replace(/\n\s*/g, " ");
+const piloted = (x) => (x.messages || []).filter((m) => m.kind === "autopilot");
 const loose = () => state.sessions.filter((x) => !x.needs && mine(x)); // agents without a task
 const who = (x) =>
   x.kind
@@ -75,7 +86,9 @@ const everything = () => [...state.now, ...state.sessions, ...done, ...other];
 const ended = (x) => x.state === "done" || x.state === "failed";
 const listed = () => tab === "done" || find; // results of a search, or finished tasks
 const order = () =>
-  listed() ? done.filter((x) => mine(x)) : [...waits(space), ...groups().flatMap((g) => g[1]), ...loose()];
+  listed()
+    ? done.filter((x) => mine(x))
+    : [...soon(), ...waits(space), ...groups().flatMap((g) => g[1]), ...loose()];
 
 // Text from agents becomes nodes, never markup.
 function inline(text) {
@@ -296,6 +309,9 @@ function decisions(x) {
 function reason(x) {
   const all = x.needs ? decisions(x) : [];
   if (x.needs === "result") return x.note;
+  const last = (x.messages || []).at(-1);
+  if (last?.kind === "autopilot")
+    return `Autopilot chose “${oneLine(last.text)}” at ${clock(last.at)}. The agent continues.`;
   return all.length
     ? all[0].question + (all.length > 1 ? ` (and ${all.length - 1} more)` : "")
     : x.note || x.plan?.[x.step - 1] || x.stage || (x.id ? "Starts" : x.busy ? "Works now" : "Idle");
@@ -330,11 +346,15 @@ function row(x) {
       [
         find && !ended(x) && "open",
         x.state === "failed" && "failed",
-        x.autopilot && !ended(x) && (held(x) ? "autopilot waits for you" : "autopilot"),
+        x.autopilot &&
+          !ended(x) &&
+          (held(x)
+            ? "autopilot waits for you"
+            : `autopilot${piloted(x).length ? `: ${count(piloted(x).length, "answer")}` : " on"}`),
         x.needs && x.effort !== x.repos.join() && x.effort,
         x.repos.join(", "),
         who(x),
-        x.needs && far,
+        stops(x) && far,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -385,9 +405,11 @@ function drawList() {
         ]
       : [
           state.trouble && el("p", { class: "calm bad small" }, state.trouble),
+          soon().length > 0 && el("h2", { class: "call" }, "Autopilot answers now"),
+          ...soon().map(row),
           ask.length
             ? el("h2", { class: "call" }, "Needs you")
-            : el("p", { class: "calm" }, el("strong", null, "Nothing needs you")),
+            : !soon().length && el("p", { class: "calm" }, el("strong", null, "Nothing needs you")),
           ...ask.map(row),
           ...rest.flatMap(([name, tasks], i) => [
             el(
@@ -529,10 +551,12 @@ function drawTask() {
     lastWord = messages.findLastIndex((m) => m.author === "user" && m.kind !== "autopilot"),
     news = messages
       .slice(lastWord + 1)
-      .filter((m) => m.kind === "stage" || m.kind === "autopilot")
+      .filter((m) => m.kind === "stage")
       .slice(-5);
   const result = ended(x) && messages.findLast((m) => m.kind === "result"),
-    decided = ended(x) ? messages.filter((m) => m.author === "user" && m.question && m.text !== SIMPLER) : [];
+    decided = ended(x)
+      ? messages.filter((m) => m.author === "user" && m.question && m.text !== SIMPLER)
+      : piloted(x);
   const unread = messages.filter((m) => m.author === "user" && m.kind !== "autopilot" && !m.delivered).pop(),
     folder = (x.project || "").split("/").pop();
   $("task").replaceChildren(
@@ -577,15 +601,17 @@ function drawTask() {
               onchange: () => pilot(x),
             }),
             el("strong", null, "Autopilot"),
-            x.pick
-              ? el("span", { class: "call small" }, "Turn it off to decide yourself.")
-              : el(
-                  "span",
-                  { class: "dim small" },
-                  x.autopilot
-                    ? "It takes the recommended answers. You get the questions without one, and those that the agent marks for you."
-                    : "Let the hub take the recommended answers in this task.",
-                ),
+            el(
+              "span",
+              { class: "dim small" },
+              x.autopilot
+                ? `On. It takes a recommended answer after 10 seconds. ${
+                    piloted(x).length
+                      ? `It answered ${count(piloted(x).length, "time")} in this task.`
+                      : "It did not answer yet."
+                  }`
+                : "Off. It can take the recommended answers in this task for you.",
+            ),
           ),
       ),
       sent &&
@@ -627,6 +653,14 @@ function drawTask() {
                 : x.pick
                   ? countdown(x, `Autopilot takes ${many ? "the recommended answers" : `“${x.pick[0]}”`}`)
                   : [`Stopped for you ${ago(x.since)}`, held(x) && `. ${held(x)}`],
+            ),
+          !i &&
+            x.pick &&
+            el(
+              "div",
+              { class: "fuse" },
+              el("div", null, el("i", { "data-end": x.pick[1] })),
+              el("button", { class: "link", onclick: () => pilot(x) }, "Stop, I decide"),
             ),
           el("h2", null, many && `${i + 1}. `, d.question),
           d.context && markdown(d.context),
@@ -702,7 +736,7 @@ function drawTask() {
         el(
           "section",
           null,
-          el("h3", null, "Decided"),
+          el("h3", null, ended(x) ? "Decided" : "Autopilot answered"),
           decided.map((m) => {
             const asked = messages.find((q) => q.id === m.question)?.text || "";
             return el(
@@ -713,7 +747,7 @@ function drawTask() {
               el(
                 "span",
                 { class: "dim small" },
-                `  ${m.kind === "autopilot" ? "Autopilot" : "You"}, ${day(m.at)}`,
+                `  ${m.kind === "autopilot" ? "Autopilot" : "You"}, ${day(m.at)} ${clock(m.at)}`,
               ),
             );
           }),
@@ -737,13 +771,7 @@ function drawTask() {
                 "li",
                 null,
                 el("span", { class: "dim" }, "·"),
-                el(
-                  "span",
-                  null,
-                  m.kind === "autopilot"
-                    ? inline(`**Autopilot answered:** ${m.text.replace(/\n\s*/g, " ")}`)
-                    : inline(m.text.replace(/^\w+: /, "")),
-                ),
+                el("span", null, inline(m.text.replace(/^\w+: /, ""))),
               ),
             ),
           ),
@@ -895,6 +923,8 @@ function tick() {
     const left = Math.ceil(node.dataset.at - Date.now() / 1000);
     node.textContent = `${node.dataset.text} ${left > 0 ? `in ${left} s` : "now"}`;
   }
+  for (const bar of document.querySelectorAll("[data-end]"))
+    bar.style.width = `${Math.min(100, Math.max(0, (bar.dataset.end - Date.now() / 1000) * 10))}%`;
 }
 function note(text) {
   $("note").textContent = text;

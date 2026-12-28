@@ -18,6 +18,13 @@ from typing import Any
 from agent_hub import brief
 
 AUTOPILOT = 10  # seconds the user has to take the question over
+# Why autopilot must leave a question to the user. An agent has to name one, or autopilot would never decide.
+ONLY_USER = {
+    "deletion": "data is lost for good. A merged branch or a clean worktree is not",
+    "cost": "money is spent",
+    "release": "users get a new version or a deployment. A pull request or a merge is not",
+    "message": "a person gets a message. A request for a review is not",
+}
 STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
 ENDED = ("done", "failed")
 FROM_USER = "[agent-hub] The user"
@@ -298,13 +305,15 @@ class Store:
                     self._say(task["id"], "agent", "step", done)
             return task["id"]
 
-    def need(self, agent: Agent, decisions: list[brief.Decision], guarded: bool = False) -> int:
+    def need(self, agent: Agent, decisions: list[brief.Decision], only_user: str = "") -> int:
         if fault := brief.fault(decisions):
             raise HubError(fault)
         with self.write():
             task = self._open(agent)
             text = "\n".join(item["question"] for item in decisions)
-            question = self._say(task["id"], "agent", "question", text, decisions=decisions, guarded=guarded)
+            question = self._say(
+                task["id"], "agent", "question", text, decisions=decisions, guarded=only_user
+            )
             self._set(task["id"], state="asking", question=question)
             return task["id"]
 
@@ -462,8 +471,9 @@ class Store:
             return None
         return brief.compose(decisions, picks), max(asked["at"], task["autopilot"]) + AUTOPILOT
 
-    def steer(self) -> None:
-        """Take the recommended answers whose time is up."""
+    def steer(self) -> list[tuple[str, str]]:
+        """Take the recommended answers whose time is up. Returns the titles and the answers."""
+        taken = []
         for task in self.db.execute("select * from task where state='asking' and autopilot>0").fetchall():
             pick = self.pick(task)
             if pick and pick[1] <= time.time():
@@ -471,6 +481,8 @@ class Store:
                     self.answer(task["id"], task["question"], pick[0], "autopilot")
                 except HubError:
                     continue  # the user was faster
+                taken.append((task["title"], pick[0]))
+        return taken
 
     def read(self, task_id: int) -> None:
         with self.write():
@@ -635,7 +647,7 @@ class Store:
         decisions: list[brief.Decision] | None = None,
         question: int | None = None,
         delivered: float | None = None,
-        guarded: bool = False,
+        guarded: str = "",
         hold: float = 0,
     ) -> int:
         cursor = self.db.execute(
@@ -648,7 +660,7 @@ class Store:
                 kind,
                 text,
                 json.dumps(decisions or []),
-                guarded,
+                guarded or 0,  # SQLite keeps the text in the integer column
                 question,
                 delivered,
             ),
