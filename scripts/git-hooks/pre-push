@@ -5,4 +5,7 @@ while read -r _ sha _; do
 	case $sha in *[!0]*) push=1 ;; esac
 done
 [ "$push" ] || exit 0
+# In a worktree, git sets GIT_DIR for its hooks. The tests would then change this repository.
+# shellcheck disable=SC2046 # one name for each word
+unset $(git rev-parse --local-env-vars)
 gitleaks git --redact --no-banner --log-level warn . && make all
