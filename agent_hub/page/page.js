@@ -1355,11 +1355,7 @@ const reply = (x, { text = "", answers, undo, typed }) =>
     };
     stay(
       x,
-      answers
-        ? `Sent ${answers.length} answers.`
-        : text === RESULT
-          ? "Asked for the result."
-          : `Sent: ${text}`,
+      answers ? `Sent ${answers.length} answers.` : DID.get(text) || `Sent: ${text}`,
       undo && x.question && back,
     );
   });
@@ -1371,6 +1367,12 @@ const RESULT =
   "This task looks finished. If it is, clean up git by the rules of the repository, then run agent-hub finish with the result. If it is not, say what is left with agent-hub wait or agent-hub need. This is not an approval of a new step.";
 const CLEAN =
   "Clean up git for this task by the rules of the repository: the worktree, the local branch and the remote branch. Ask me before you discard work or use force. Then run agent-hub finish again with the same result.";
+const DID = new Map([
+  [SIMPLER, "Asked for a simpler question."],
+  [ASK_HERE, "The agent asks again on this page."],
+  [RESULT, "Asked for the result."],
+  [CLEAN, "Asked the agent to clean up."],
+]);
 // Who writes or selects an answer decides: autopilot must not be faster.
 function decide(x) {
   if (!x.pick) return;
