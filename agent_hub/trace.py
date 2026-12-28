@@ -73,17 +73,18 @@ def span(seconds: float) -> str:
     return f"{hours} h {minutes} min" if hours else f"{minutes} min {rest} s"
 
 
+MARKS = {"ok": "✓", "wait": "…", "bad": "✗", "none": "–"}
+
+
 class Way:
     """Steps with a mark each: ok, wait (not yet), bad (it stopped here) or none (does not apply)."""
-
-    MARKS = {"ok": "✓", "wait": "…", "bad": "✗", "none": "–"}
 
     def __init__(self, title: str, start: float):
         self.lines, self.last, self.end = [title], start, ""
 
     def step(self, mark: str, name: str, at: float = 0, note: str = "") -> None:
         when = f"{clock(at)}  +{span(at - self.last):<11}" if at else " " * 29
-        self.lines.append(f"  {self.MARKS[mark]} {name:<10}{when}{note}".rstrip())
+        self.lines.append(f"  {MARKS[mark]} {name:<10}{when}{note}".rstrip())
         self.last = at or self.last
 
     def done(self, end: str) -> str:
