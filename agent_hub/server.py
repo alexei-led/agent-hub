@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from agent_hub import brief, config, term
+from agent_hub import __version__, brief, config, term
 from agent_hub.store import ENDED, Agent, HubError, Store
 
 PORT = 7431
@@ -310,7 +310,7 @@ class Hub(ThreadingHTTPServer):
 
 
 def server(store: Store, port: int = PORT) -> Hub:
-    view = View(store)
+    view, version = View(store), __version__
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -353,8 +353,10 @@ def server(store: Store, port: int = PORT) -> Hub:
                 )
             address = urlsplit(self.path)
             try:
-                if address.path == "/api/state":
-                    value: Any = view.state()
+                if address.path == "/api/version":  # also when an update deleted the files of the page
+                    value: Any = {"agent-hub": version}
+                elif address.path == "/api/state":
+                    value = view.state()
                 elif address.path == "/api/tasks":
                     value = view.listed(
                         **{

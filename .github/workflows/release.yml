@@ -58,3 +58,25 @@ jobs:
           python3 scripts/release.py notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
             --notes-file "$RUNNER_TEMP/notes.md"
+
+  tap:
+    name: Update Homebrew tap
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Tell the tap about the release
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::TAP_GITHUB_TOKEN is missing. Run: gh workflow run auto-update.yaml" \
+              "-R alexei-led/homebrew-tap -f formula=agent-hub -f version=$version"
+            exit 0
+          fi
+          jq --null-input --arg version "$version" --arg repo "$GITHUB_REPOSITORY" \
+            '{event_type: "update-formula",
+              client_payload: {formula: "agent-hub", version: $version, repo: $repo}}' |
+            gh api --method POST repos/alexei-led/homebrew-tap/dispatches --input -

@@ -13,25 +13,27 @@ It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac
 
 ## Install
 
-1. Get the [latest release](https://github.com/alexei-led/agent-hub/releases/latest). Replace `vX.Y.Z` with its number:
+1. Install the program with [Homebrew](https://brew.sh), then connect it to your agents:
 
    ```sh
-   git clone --branch vX.Y.Z https://github.com/alexei-led/agent-hub ~/.local/share/agent-hub
-   ~/.local/share/agent-hub/bin/agent-hub install
+   brew install alexei-led/tap/agent-hub
+   agent-hub install
    ```
 
 2. Start your Claude Code sessions again. In Pi, type `/reload`.
 3. Type `agent-hub open`. The page opens in agterm.
 4. Type a new task at the bottom of the page. For an agent that already works, tell it: "Track this work in agent-hub."
 
-The installation adds hooks to Claude Code, an extension to Pi, and a skill for the agents. It makes a copy of each settings file before it changes the file.
+`agent-hub install` adds hooks to Claude Code, an extension to Pi, and a skill for the agents. It makes a copy of each settings file before it changes the file.
 
-To update, get the new tag and close the `agent-hub` session in agterm. Then type `agent-hub open`:
+To update, type:
 
 ```sh
-git -C ~/.local/share/agent-hub fetch --tags
-git -C ~/.local/share/agent-hub switch --detach vX.Y.Z
+brew upgrade agent-hub
+agent-hub open
 ```
+
+`agent-hub open` replaces the server of the old version. In Pi, type `/reload`.
 
 ## What it does
 

@@ -10,18 +10,28 @@ import shlex
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
-from agent_hub import brief, config, hooks, term
+from agent_hub import __version__, brief, config, hooks, term
 from agent_hub.install import install
 from agent_hub.server import PORT, server
 from agent_hub.store import STAGES, Agent, HubError, Store
 
 NAME = "agent-hub"
 URL = f"http://127.0.0.1:{PORT}/"
-LAUNCHER = Path(__file__).resolve().parents[1] / "bin/agent-hub"
+
+
+def home(root: Path) -> Path:
+    """Homebrew deletes the folder of a version on update; its opt link always leads to the current one."""
+    parts = root.parts
+    if "Cellar" not in parts:
+        return root
+    at = parts.index("Cellar")
+    return Path(*parts[:at], "opt", parts[at + 1], *parts[at + 3 :])
+
+
+LAUNCHER = home(Path(__file__).resolve().parents[1]) / "bin/agent-hub"
 
 
 def caller(store: Store) -> Agent:
@@ -68,25 +78,36 @@ def show(row, store: Store, full: bool) -> str:
     return "\n".join(lines)
 
 
-def open_hub() -> None:
-    def ready() -> bool:
-        try:
-            with urllib.request.urlopen(URL, timeout=1) as reply:
-                return NAME in reply.read(300).decode(errors="replace")
-        except (urllib.error.URLError, OSError):
-            return False
+def serving() -> str:
+    """The version of the server that answers, or nothing."""
+    try:
+        with urllib.request.urlopen(URL + "api/version", timeout=1) as reply:
+            return json.load(reply)[NAME]
+    except (OSError, ValueError, KeyError, TypeError):  # OSError has the errors of urllib
+        return ""
 
+
+def becomes(version: str) -> bool:
+    for _ in range(50):
+        if serving() == version:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def open_hub() -> None:
     session = next((key for key, node in term.sessions().items() if node["name"] == NAME), None)
+    if session and serving() not in ("", __version__):
+        term.ctl("session", "close", "--target", session)
+        if not becomes(""):
+            raise HubError(f"the server of the old version does not stop; close the {NAME} session")
+        session = None
     if not session:
         command = shlex.join([sys.executable, str(LAUNCHER), "serve"])
         session = term.ctl(
             "session", "new", "--name", NAME, "--cwd", str(Path.home()), "--no-select", "--command", command
         ).strip()
-    for _ in range(50):
-        if ready():
-            break
-        time.sleep(0.1)
-    else:
+    if not becomes(__version__):
         raise HubError(f"the server does not answer on {URL}; look at the {NAME} session")
     if not term.sessions()[session].get("htmlOverlays"):
         term.ctl("session", "overlay", "open", "--url", URL, "--js", "--chromeless", "--target", session)
@@ -95,6 +116,7 @@ def open_hub() -> None:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog=NAME, description="A task inbox over the agents in agterm.")
+    root.add_argument("--version", action="version", version=__version__)
     sub = root.add_subparsers(dest="command", required=True)
 
     def add(name: str, text: str) -> argparse.ArgumentParser:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-28)
+
+- Installation and updates with Homebrew: `brew install alexei-led/tap/agent-hub`, then `agent-hub install`.
+- After an update, `agent-hub open` replaces the server of the old version.
+- `agent-hub --version`.
+
 ## 0.1.0 (2026-12-28)
 
 - One page in agterm for the tasks of Claude Code and Pi agents: decisions with context, answers and a recommendation, progress, and results.

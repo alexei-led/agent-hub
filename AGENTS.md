@@ -20,4 +20,4 @@
 1. On a branch, run `python3 scripts/release.py prepare X.Y.Z`. Merge the pull request.
 2. Sign and push the tag of the merge commit: `git tag -s vX.Y.Z -m vX.Y.Z COMMIT`, then `git push origin vX.Y.Z`.
 
-The workflow checks the tag, runs all checks again and makes the GitHub release from the changelog.
+The workflow checks the tag, runs all checks again and makes the GitHub release from the changelog. Then it tells `alexei-led/homebrew-tap` to update the formula. If the secret `TAP_GITHUB_TOKEN` is missing, the workflow shows a warning with the command to run.

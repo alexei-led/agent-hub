@@ -1,11 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// Installed as a link to this repository.
-const HUB = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "../bin/agent-hub");
+// This link leads to the current version, also after an update.
+const HUB = join(homedir(), ".local/bin/agent-hub");
 
 /** Tells agent-hub about this session's turns and brings the user's answers from the hub page. */
 export default function agentHub(pi: ExtensionAPI): void {
