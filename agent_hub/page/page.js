@@ -1877,6 +1877,7 @@ visualViewport.onresize = visualViewport.onscroll = () => {
   if (scale > 1) return; // the user made the page larger
   $("new").style.setProperty("--height", `${height}px`);
   $("new").style.setProperty("--top", `${offsetTop}px`);
+  $("new").classList.toggle("low", height < 300);
 };
 const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
 async function compose(found) {

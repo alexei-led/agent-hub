@@ -811,7 +811,7 @@ dialog .titlebar {
 }
 #new form > textarea {
   min-height: 92px;
-  max-height: 34dvh;
+  max-height: calc(var(--height, 100dvh) * 0.34);
   padding: 8px 18px;
   border: 0;
   outline: 0;
@@ -919,6 +919,10 @@ dialog .titlebar {
   padding: 12px 18px 14px;
   border-top: 1px solid var(--line);
   background: var(--lift);
+}
+/* The keyboard leaves so little that the bar would cover the text. */
+#new.low #send {
+  position: static;
 }
 #plan {
   grid-column: 1 / -1;
