@@ -10,8 +10,10 @@ import select
 import shlex
 import shutil
 import sqlite3
+import string
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Hashable
@@ -54,6 +56,18 @@ TEAM = (
     "Work as a team, and lead it (team-lead skill). Start each worker as a companion of this session: "
     'agtermctl session new --parent "$AGTERM_SESSION_ID" with the usual options. The workers ask you, and you '
     "collect what the user must decide into one agent-hub need."
+)
+WORKERS = (
+    " The user selected the agent of the workers: {agent}. Start each worker with its launch command, `{command}`. "
+    "It can be a function of an interactive zsh: /bin/zsh -lic."
+)
+LIMIT = " A repository of this task is private: use only agents of the account {account} for the workers."
+# Two words of this length always fit in the name of a session.
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,14}")
+COMMON = re.compile(
+    "an|the|and|or|but|of|to|in|on|at|for|from|with|by|as|is|are|was|be|its?|this|that|these|there|we|you|me|my|our|"
+    "your|us|so|if|when|then|not?|do|does|can|could|should|would|will|must|have|has|please|need|want|team",
+    re.IGNORECASE,
 )
 WHY = {
     "silent": "The agent stopped and gave no reason",
@@ -177,6 +191,12 @@ class View:
         with self.lock:
             rows, total, projects = self.store.archive(int(limit), space, project, bool(failed))
         return {"tasks": [self._row(row, row["at"]) for row in rows], "total": total, "projects": projects}
+
+    def similar(self, text: str = "", project: str = "") -> list[dict[str, Any]]:
+        """Up to three tasks that look like the draft of a new one."""
+        with self.lock:
+            rows = self.store.similar(text, project)[:3]
+            return [self._row(row, self.store.changes(row["id"])[-1]["at"]) for row in rows]
 
     @staticmethod
     def _row(row: sqlite3.Row, since: float) -> dict[str, Any]:
@@ -487,6 +507,15 @@ def pull_state(link: str) -> str:
     return asked.stdout.strip()
 
 
+def session_name(text: str, repository: str) -> str:
+    """A name until the agent gives a better one. Never agent-hub alone: agent-hub open finds the hub by it."""
+    words = [word.strip(string.punctuation) for word in text.split()]
+    words = [word for word in words if WORD.fullmatch(word) and not COMMON.fullmatch(word)][:3]
+    if len(words) < 2:
+        words = [*(words or [Path(repository).name[:27]]), "task"]
+    return textwrap.shorten(" ".join(words), 32, placeholder="", break_on_hyphens=False)
+
+
 def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
     """workspace is an id. name is a workspace that agterm creates when it does not exist."""
     # Launchers can be functions of an interactive zsh.
@@ -495,7 +524,7 @@ def open_session(command: str, title: str, folder: str, workspace: str, name: st
         "new",
         "--no-select",
         "--name",
-        title[:40],
+        title,
         "--cwd",
         folder,
         *(["--workspace", workspace] if workspace else []),
@@ -543,6 +572,17 @@ def where(accounts: config.Config) -> dict[str, Any]:
 Reread = Callable[[], None]
 
 
+def launch_command(accounts: config.Config, agent: str, owners: dict[str, str]) -> str:
+    """The command of an agent that the user selected. owners has the account of each repository."""
+    command = accounts.launch.get(agent)
+    if not command or "*" in command:
+        raise HubError(f"config.json has no launch command '{agent}'")
+    for path, owner in owners.items():
+        if accounts.private(owner) and agent.split(" ")[1:2] != [owner]:
+            raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
+    return command
+
+
 def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     """A new task: its text waits in the hub for the agent that starts in the new session."""
     accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
@@ -553,21 +593,22 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     for path in folders:
         if Path(path) not in known:
             raise HubError(f"{path} is not in the project folders of config.json")
-    command = accounts.launch.get(body["launch"])
-    if not command or "*" in command:
-        raise HubError(f"config.json has no launch command '{body['launch']}'")
+    owners = {path: accounts.owner(path, []) for path in folders}
+    command = launch_command(accounts, body["launch"], owners)
     kind, account, *router = body["launch"].split(" ", 2)
-    for path in folders:
-        owner = accounts.owner(path, [])
-        if accounts.private(owner) and account != owner:
-            raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
+    team = TEAM if body.get("team") else ""
+    if team and (workers := body.get("workers")):
+        team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
+    elif team and any(map(accounts.private, owners.values())):
+        team += LIMIT.format(account=account)
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
-    session = open_session(command, text.splitlines()[0], folder, "", name)
+    session = open_session(command, session_name(text, folder), folder, "", name)
     reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
-    more += [TEAM] if body.get("team") else []
-    space = accounts.owner(folder, []) or account
+    more += [team] if team else []
+    # One private repository makes the task private: other accounts must not read it.
+    space = next(filter(accounts.private, owners.values()), owners[folder]) or account
     goal = str(body.get("goal") or "")
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
@@ -610,7 +651,8 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     if not folder:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
-    session = open_session(command, task["title"], folder, task["workspace"] if known else "")
+    name = session_name(task["title"], task["checkout"])
+    session = open_session(command, name, folder, task["workspace"] if known else "")
     reread()
     store.continued(task["id"], session, command)
 
@@ -717,6 +759,11 @@ class Hub(ThreadingHTTPServer):
 
 def server(store: Store, port: int = PORT) -> Hub:
     view, version = View(store), __version__
+    lists: dict[str, Callable[..., Any]] = {
+        "/api/tasks": view.listed,
+        "/api/done": view.done,
+        "/api/similar": view.similar,
+    }
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -797,9 +844,9 @@ def server(store: Store, port: int = PORT) -> Hub:
                     value: Any = {"agent-hub": version}
                 elif address.path == "/api/state":
                     return self._tagged(*view.current()[:2])
-                elif address.path in ("/api/tasks", "/api/done"):
+                elif address.path in lists:
                     query = {key: values[0] for key, values in parse_qs(address.query).items()}
-                    value = (view.done if address.path == "/api/done" else view.listed)(**query)
+                    value = lists[address.path](**query)
                 elif address.path == "/api/start":
                     value = where(config.load())
                 else:

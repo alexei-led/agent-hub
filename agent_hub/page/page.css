@@ -793,8 +793,8 @@ summary {
 
 dialog {
   width: min(640px, calc(100% - 32px));
-  max-height: 86dvh;
-  margin-top: 10dvh;
+  max-height: calc(var(--height, 100dvh) * 0.86);
+  margin-top: calc(var(--top, 0px) + var(--height, 100dvh) * 0.1);
   padding: 0;
   overflow-y: auto;
   border: 1px solid var(--edge);
@@ -811,7 +811,7 @@ dialog .titlebar {
 }
 #new form > textarea {
   min-height: 92px;
-  max-height: 34dvh;
+  max-height: calc(var(--height, 100dvh) * 0.34);
   padding: 8px 18px;
   border: 0;
   outline: 0;
@@ -873,11 +873,45 @@ dialog .titlebar {
 .choices button:focus-visible {
   background: var(--hover);
 }
+.choices button:focus-visible {
+  outline-offset: -2px; /* the list cuts off what is outside */
+}
 .choices small {
   color: var(--dim);
   align-self: center;
 }
+/* Below "Start", at the lower edge of the window, thus the tasks move nothing when they come. */
+#similar {
+  padding: 12px 18px 10px;
+  border-top: 1px solid var(--line);
+}
+#similar:empty,
+#picks:not([hidden]) ~ #similar {
+  display: none;
+}
+#similar button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 28px;
+}
+#similar button:hover span {
+  text-decoration: underline;
+}
+#similar span {
+  overflow: hidden;
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#similar small {
+  flex: none;
+}
 #send {
+  position: sticky;
+  bottom: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 10px;
@@ -885,6 +919,10 @@ dialog .titlebar {
   padding: 12px 18px 14px;
   border-top: 1px solid var(--line);
   background: var(--lift);
+}
+/* The keyboard leaves so little that the bar would cover the text. */
+#new.low #send {
+  position: static;
 }
 #plan {
   grid-column: 1 / -1;
@@ -920,6 +958,32 @@ input[type="checkbox"] {
   color: var(--bg);
 }
 
+@media (max-width: 820px), (pointer: coarse) {
+  .plain,
+  .stop,
+  .chip,
+  .go,
+  #new .link,
+  #send label {
+    min-height: 40px;
+  }
+  .choices button {
+    padding: 10px 8px;
+  }
+  #similar button {
+    min-height: 40px;
+  }
+  /* The choices need the height that the keyboard leaves. */
+  #picks:not([hidden]) ~ #send {
+    position: static;
+  }
+  /* Safari enlarges the page for a field with smaller text. */
+  input:not([type="checkbox"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
 @media (max-width: 820px) {
   #hub {
     grid-template-columns: minmax(0, 1fr);
@@ -976,18 +1040,9 @@ input[type="checkbox"] {
   .opt {
     padding: 12px;
   }
-  .plain,
-  .stop,
-  .chip,
-  .go {
-    min-height: 40px;
-  }
   .pilotbox .go {
     flex: 1 1 100%;
     text-align: center;
-  }
-  .choices button {
-    padding: 10px 8px;
   }
   kbd,
   #keys {
@@ -996,19 +1051,32 @@ input[type="checkbox"] {
   #version {
     margin-left: auto;
   }
-  input:not([type="checkbox"]),
-  textarea,
-  select {
-    font-size: 16px;
-  }
+}
+/* The window uses the full screen of a phone, also in landscape. */
+@media (max-width: 820px), (pointer: coarse) and (max-height: 500px) {
   #new {
     width: 100%;
-    height: 100dvh;
+    height: var(--height, 100dvh);
     max-width: none;
     max-height: none;
-    margin: 0;
+    margin: var(--top, 0px) 0 0;
     border: 0;
     border-radius: 0;
+  }
+  #new form {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  /* Here "Start" is at the lower edge, and the tasks are above it. */
+  #similar {
+    padding-top: 0;
+    border: 0;
+  }
+  #send {
+    margin-top: auto;
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
   }
   .choices {
     max-height: none;

@@ -26,12 +26,15 @@ agent-hub finish 'Merged: https://github.com/o/r/pull/34' --good
   that a person who does not see the terminal understands. Add a new PR with `--ref`.
 - `plan` for work with several steps the user can see done. The number is the current step; one past the
   last means all are done. Repeat the steps only when they change.
+- `agent-hub name 'sign-in retry'` renames your agterm session: 2 to 4 English words, at most 32 characters. Do it
+  when the message about the task asks for it. Do not rename a session that the user started.
 - `finish` when everything asked for is over. Clean git first, by the rules of the repository: after a merge,
   remove the worktree, the local branch and the remote branch. Ask before you use force or discard work. The page
   shows the user what is left. Use `--bad` if the task failed.
 
 In a team, start each worker as a companion of your session, so that the page counts it with your task:
-`agtermctl session new --parent "$AGTERM_SESSION_ID" …`. A worker opens its own task only if it owns a separate result that the user follows. The page
+`agtermctl session new --parent "$AGTERM_SESSION_ID" …`. If the task names an agent for the workers, use its launch
+command. A worker opens its own task only if it owns a separate result that the user follows. The page
 groups the tasks of one agterm workspace.
 
 ## End every turn with a reason

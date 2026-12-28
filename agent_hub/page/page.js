@@ -28,6 +28,7 @@ const kbd = (name) => el("kbd", null, name);
 const saved = (name, value) =>
   value === undefined ? localStorage.getItem(name) || "" : localStorage.setItem(name, value);
 const narrow = matchMedia("(max-width: 820px)");
+const touch = matchMedia("(pointer: coarse)");
 const NOTHING = { tasks: [], total: 0, projects: [] };
 let state = { now: [], sessions: [], trouble: "", spaces: [] },
   tag = "",
@@ -1250,11 +1251,13 @@ function drawTask() {
       ),
     el("article", null, header(x), mainCard(x), about(x)),
   );
-  if (lost)
+  if (lost) {
     for (const node of $("task").querySelectorAll(
       ".card button, .card textarea, header button, header textarea",
     ))
       node.disabled = true;
+    drawn[1] = ""; // the next draw enables them again, also when the state is the same as before
+  }
   tick();
 }
 
@@ -1264,8 +1267,10 @@ function draw(force) {
     known = [...other, ...state.now, ...state.sessions],
     found = known.find((x) => key(x) === chosen),
     opened = !found && state.now.find((x) => `s${x.session}` === chosen);
-  if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
-  if (found) {
+  // The agent opened a task for the session on the page. open() takes the focus, so it waits for the window.
+  if (opened && !$("new").open) return open(key(opened), true);
+  if (opened) shown = opened;
+  else if (found) {
     shown = found;
     if (sent && found.needs && Date.now() > sent.until + 1500) sent = null;
   } else if (!chosen || !sent) shown = null;
@@ -1311,6 +1316,7 @@ function shownNow() {
   }
 }
 function open(to, replace) {
+  if ($("new").open) return; // the user writes a new task: the focus and the history belong to the window
   chosen = to;
   sent = null;
   dropping = "";
@@ -1396,7 +1402,7 @@ async function once(x, run) {
 function stay(x, text, undo) {
   if (chosen !== key(x)) return note(text); // the user is at a different task already
   sent = { text, undo, until: Date.now() + (undo ? 3600 : 0) };
-  document.activeElement?.blur();
+  if (!$("new").open) document.activeElement?.blur();
   draw(true);
   if (undo) setTimeout(() => draw(), 3700);
 }
@@ -1589,13 +1595,6 @@ function mentioned(text) {
   }
   return places.sort((a, b) => a[0] - b[0]).map((place) => place[1]);
 }
-function short(text) {
-  const line = text
-    .trim()
-    .split("\n")[0]
-    .replace(/^[^:]{0,20}(team|команд[уа])[^:]{0,20}:\s*/i, "");
-  return line.length <= 32 ? line : line.slice(0, 33).replace(/\s+\S*$/, "");
-}
 function guess() {
   const text = $("text").value,
     names = mentioned(text),
@@ -1614,7 +1613,8 @@ function guess() {
       allowed.find((l) => account(l) === home) ||
       allowed[0] ||
       "",
-    workspace = over.workspace || (team && short(text)) || named(project)?.workspace || project;
+    workers = team && allowed.includes(over.workers) ? over.workers : "", // empty: the lead decides
+    workspace = over.workspace || named(project)?.workspace || project;
   const fault = unknown
     ? `“${unknown}” is not in your project folders.`
     : !text.trim()
@@ -1632,6 +1632,7 @@ function guess() {
     only,
     home,
     launch,
+    workers,
     workspace,
     unknown,
     fault,
@@ -1647,11 +1648,12 @@ const FIELDS = [
   ["project", "In", "Repository", (g) => g.project || "?"],
   ["also", "Also", "More repositories", (g) => g.also.join(", ")],
   ["launch", "Agent", "Agent", (g) => agentName(g.launch) || "?"],
+  ["workers", "Workers", "Agent for the workers", (g) => agentName(g.workers) || "The lead decides"],
   [
     "workspace",
     "Workspace",
     "agterm workspace",
-    (g) => g.workspace + (g.workspace && g.fresh ? " (new)" : ""),
+    (g) => (g.workspace ? g.workspace + (g.fresh ? " (new)" : "") : "?"),
   ],
 ];
 function choices(g) {
@@ -1659,7 +1661,18 @@ function choices(g) {
     has = (name) => name.toLowerCase().includes(typed.toLowerCase()),
     names = setup.projects.map((p) => p.name).filter(has),
     closed = (name) => setup.private.includes(named(name).space) && `Only agents of ${named(name).space}`,
-    unknown = { text: `Use “${typed}”`, why: "No project folder has this name.", value: typed };
+    unknown = { text: `Use “${typed}”`, why: "No project folder has this name.", value: typed },
+    agents = (selected) =>
+      setup.launch.map((l) => {
+        const off = g.only && l.split(" ")[1] !== g.only;
+        return {
+          text: agentName(l),
+          value: l,
+          on: l === selected,
+          off,
+          why: off && `A repository of this task is ${g.only}.`,
+        };
+      });
   // text, value, why, on, off
   return {
     team: () => [
@@ -1684,17 +1697,11 @@ function choices(g) {
           why: closed(name),
           value: g.also.includes(name) ? g.also.filter((n) => n !== name) : [...g.also, name],
         })),
-    launch: () =>
-      setup.launch.map((l) => {
-        const off = g.only && l.split(" ")[1] !== g.only;
-        return {
-          text: agentName(l),
-          value: l,
-          on: l === g.launch,
-          off,
-          why: off && `A repository of this task is ${g.only}.`,
-        };
-      }),
+    launch: () => agents(g.launch),
+    workers: () => [
+      { text: "The lead decides", on: !g.workers, why: "It selects an agent for each worker." },
+      ...agents(g.workers),
+    ],
     workspace: () => [
       ...setup.workspaces.filter(has).map((name) => ({ text: name, value: name, on: name === g.workspace })),
       ...(typed && !setup.workspaces.includes(typed)
@@ -1707,7 +1714,8 @@ function closePicker() {
   const was = picker;
   picker = words = "";
   fill();
-  $("chips").querySelector(`[data-field="${was}"]`)?.focus();
+  // The user continues to write. On a touch screen, the focus in a field opens the keyboard.
+  (touch.matches ? $("chips").querySelector(`[data-field="${was}"]`) : $("text")).focus();
 }
 function drawPicker() {
   const g = guess(),
@@ -1723,8 +1731,10 @@ function drawPicker() {
           onclick: () => {
             over[picker] = c.value;
             if (!many) return closePicker();
+            const at = box.scrollTop;
             fill();
-            $("picks").querySelector("input").focus();
+            $("picks").querySelector(".choices").scrollTop = at;
+            if (!touch.matches) $("picks").querySelector("input").focus({ preventScroll: true });
           },
         },
         el("span", null, c.on ? "✓" : ""),
@@ -1770,10 +1780,13 @@ function drawPicker() {
   );
 }
 function fill() {
-  if (!setup) return;
-  const g = guess();
+  if (!setup || !$("new").open) return;
+  const focused = $("chips").querySelector(":focus")?.dataset.field,
+    g = guess(),
+    // A selected agent that the repository does not take has no effect.
+    set = (name) => over[name] !== undefined && (name === "also" || over[name] === g[name]);
   $("chips").replaceChildren(
-    ...FIELDS.map(([name, label, long, value]) =>
+    ...FIELDS.filter(([name]) => name !== "workers" || g.team).map(([name, label, long, value]) =>
       el(
         "button",
         {
@@ -1781,7 +1794,7 @@ function fill() {
           "data-field": name,
           "aria-expanded": `${picker === name}`,
           "aria-label": `${long}: ${value(g) || "none"}. Change`,
-          class: `chip${over[name] !== undefined ? " set" : ""}${
+          class: `chip${set(name) ? " set" : ""}${
             g.unknown &&
             (name === "also" ? g.also : name === "project" ? [g.project] : []).includes(g.unknown)
               ? " bad"
@@ -1793,8 +1806,9 @@ function fill() {
             words = "";
             fill();
             (
-              $("picks").querySelector("input, [aria-pressed=true]") ||
-              $("picks").querySelector(".choices button")
+              $("picks").querySelector(
+                touch.matches ? "[aria-pressed=true]" : "input, [aria-pressed=true]",
+              ) || $("picks").querySelector(".choices button")
             )?.focus();
           },
         },
@@ -1802,16 +1816,73 @@ function fill() {
       ),
     ),
   );
+  if (focused) $("chips").querySelector(`[data-field="${focused}"]`)?.focus();
   $("picks").hidden = !picker;
   if (picker) drawPicker();
   $("plan").className = g.unknown ? "bad" : "dim";
   $("plan").textContent =
     g.fault ||
     `Start opens ${agentName(g.launch)} in ${[g.project, ...g.also].join(", ")}, in the ${g.fresh ? "new " : ""}workspace “${g.workspace}”.${
-      g.team ? " It leads a team." : ""
+      !g.team
+        ? ""
+        : g.workers
+          ? ` It leads a team. The workers are ${agentName(g.workers)}.`
+          : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
   $("start").disabled = starting || !!g.fault;
+  const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
+  findSimilar(report || !about.text ? "" : `/api/similar?${new URLSearchParams(about)}`);
 }
+// The tasks that are similar to the draft. It asks when the user stops to write, and only the last request counts.
+let similar = "",
+  similarTimer;
+function findSimilar(path) {
+  if (path === similar) return;
+  similar = path;
+  clearTimeout(similarTimer);
+  if (!path) return drawSimilar([]);
+  similarTimer = setTimeout(async () => {
+    const found = await fetch(path)
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []);
+    if (path === similar) drawSimilar(found);
+  }, 700);
+}
+// The order for the Tab key is the order on the screen. page.css has the same condition for the full screen.
+const full = matchMedia("(max-width: 820px), (pointer: coarse) and (max-height: 500px)");
+full.onchange = () => $("send")[full.matches ? "before" : "after"]($("similar"));
+full.onchange();
+function drawSimilar(tasks) {
+  $("similar").replaceChildren(
+    ...(tasks.length ? [el("h3", null, "Similar tasks")] : []),
+    ...tasks
+      .map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id) }))
+      .map((x) =>
+        button(
+          "",
+          () => goTo(key(x)),
+          el("span", null, x.title),
+          el("small", { class: stops(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
+        ),
+      ),
+  );
+}
+// The entry of the window in the history becomes the entry of the task.
+function goTo(task) {
+  if (!$("new").open) return open(task);
+  if (task === chosen) return $("new").close();
+  history.replaceState({ inside: true }, "");
+  $("new").close();
+  open(task, true);
+}
+// The keyboard of a phone covers the page, and the page keeps its height.
+visualViewport.onresize = visualViewport.onscroll = () => {
+  const { height, offsetTop, scale } = visualViewport;
+  if (scale > 1) return; // the user made the page larger
+  $("new").style.setProperty("--height", `${height}px`);
+  $("new").style.setProperty("--top", `${offsetTop}px`);
+  $("new").classList.toggle("low", height < 300);
+};
 const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
 async function compose(found) {
   if ($("new").open) return;
@@ -1822,6 +1893,7 @@ async function compose(found) {
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
+  fill(); // not the fields of the last draft
   // A report opens at its first line, which has the sentence of the user.
   const at = found ? 0 : $("text").value.length;
   $("text").focus();
@@ -1830,7 +1902,7 @@ async function compose(found) {
   try {
     setup = await (await fetch("/api/start")).json();
     if (report) over.project ??= setup.projects.find((p) => p.path.endsWith("/agent-hub"))?.name || "";
-    fill();
+    if (!picker) fill(); // the user writes in the search field of a list
   } catch {
     $("plan").textContent = "No connection to the hub.";
   }
@@ -1846,7 +1918,11 @@ $("text").oninput = () => {
 $("pilot").onchange = fill;
 $("add").onclick = () => compose();
 for (const id of ["new", "help"]) {
-  $(id).onmousedown = (e) => e.target === $(id) && $(id).close();
+  // Only a click on a field moves the focus. Without it, Backspace goes back in WebKit and closes the window.
+  $(id).onmousedown = (e) => {
+    if (e.target === $(id)) $(id).close();
+    else if (!e.target.closest("textarea, input:not([type=checkbox])")) e.preventDefault();
+  };
   $(id).querySelector(".leave").onclick = () => $(id).close();
 }
 $("new").oncancel = (e) => {
@@ -1856,6 +1932,7 @@ $("new").oncancel = (e) => {
 };
 $("new").onclose = () => {
   picker = words = "";
+  findSimilar("");
   if (report) {
     over = report.kept;
     report = null;
@@ -1865,8 +1942,11 @@ $("new").onclose = () => {
 };
 $("new").querySelector("form").onsubmit = async (e) => {
   e.preventDefault();
-  const g = guess();
+  const g = guess(),
+    found = report; // the user can close the window before the reply, and open it again
   if (starting || g.fault) return;
+  let closed = false;
+  $("new").addEventListener("close", () => (closed = true), { once: true });
   starting = true;
   fill();
   const begun = await post("begin", {
@@ -1876,29 +1956,34 @@ $("new").querySelector("form").onsubmit = async (e) => {
     launch: g.launch,
     workspace: g.workspace,
     team: g.team,
+    workers: g.workers,
     autopilot: $("pilot").checked,
-    goal: report?.goal,
+    goal: found?.goal,
   });
   starting = false;
   if (!begun) return fill();
   saved(`launch ${g.home || ""}`, g.launch);
-  if (report) {
-    delete drafts[report.draft];
+  if (found) {
+    delete drafts[found.draft];
     saved("drafts", JSON.stringify(drafts));
   } else {
     saved("project", g.project);
-    saved("new", "");
-    $("text").value = "";
-    over = {};
+    // A draft that the user wrote after Start stays.
+    if (saved("new") === g.text) {
+      saved("new", "");
+      if (report) report.kept = {};
+      else {
+        $("text").value = "";
+        over = {};
+      }
+    }
   }
-  $("pilot").checked = false;
+  $("pilot").checked = false; // each task needs its own yes
   markDraft();
-  tab = "now";
-  // The entry of the dialog in the history becomes the entry of the task.
-  history.replaceState({ inside: true }, "");
-  $("new").close();
-  open(`t${begun.task}`, true);
   note("Started. The agent takes the task when it is ready.");
+  if (closed && $("new").open) return fill(); // the user writes the next task
+  tab = "now";
+  goTo(`t${begun.task}`);
 };
 
 const KEYS = [
@@ -1920,11 +2005,24 @@ $("help")
   .append(...KEYS.flatMap(([k, text]) => [el("dt", null, kbd(k)), el("dd", null, text)]));
 $("keys").onclick = () => $("help").showModal();
 addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.metaKey && $("new").contains(e.target)) {
+  if (e.key === "Enter" && e.metaKey && $("new").open) {
     e.preventDefault();
     return $("new").querySelector("form").requestSubmit();
   }
-  if ($("new").open || $("help").open) return;
+  if ($("new").open) {
+    // WebKit does not let "cancel" stop the third Esc.
+    if (e.key === "Escape" && picker && !e.isComposing) {
+      e.preventDefault();
+      return closePicker();
+    }
+    // What the user types while a button has the focus goes to the text.
+    const field = e.target.matches("textarea, input:not([type=checkbox])"),
+      push = e.key === " " && e.target.matches("button, input"),
+      types = e.key.length === 1 || e.key === "Backspace";
+    if (types && !e.metaKey && !e.ctrlKey && !field && !push) $("text").focus();
+    return;
+  }
+  if ($("help").open) return;
   if (e.target.matches?.("input, textarea, select")) {
     if (e.key === "Escape") {
       if (e.target.id === "find") clearFind();

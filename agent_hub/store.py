@@ -35,6 +35,10 @@ NUDGE = (
     "- agent-hub wait 'for what': a check, a review or another task must finish first\n"
     "- agent-hub finish 'result' --good (or --bad): the work is over"
 )
+NAME_IT = (
+    "give this session a short English name that tells the user what the task is: agent-hub name 'sign-in retry' "
+    "(2 to 4 words)."
+)
 MOVE = (
     "[agent-hub] Automatic check, not the user. Your last words ask the user something, but only in the terminal: "
     "task {id} says that it waits for something else, and its page has no answers to select. If the user must "
@@ -475,12 +479,13 @@ class Store:
                 ).fetchone()
                 return (
                     f"{FROM_USER} started task {task['id']}, and you lead it. Report with the "
-                    f"agent-hub commands (agent-hub skill).\n\n{row['text']}"
+                    f"agent-hub commands (agent-hub skill). First {NAME_IT}\n\n{row['text']}"
                     # Other agents wrote those tasks, so their text must not count as the user's.
                     + (f"\n\nThe hub found similar tasks: agent-hub history {task['id']}" if earlier else "")
                 )
             if not row["question"]:
-                return f"{FROM_USER} wrote about task {task['id']}: {row['text']}"
+                more = f" Then {NAME_IT}" if row["kind"] == "resumed" else ""
+                return f"{FROM_USER} wrote about task {task['id']}: {row['text']}{more}"
             asked = self.message(row["question"])["text"]
             who = (
                 "[agent-hub] Autopilot, which the user turned on for this task, took your recommendation"
@@ -696,30 +701,42 @@ class Store:
                 ).fetchall()
         return first + [row for row in rows if not first or row["id"] != first[0]["id"]]
 
-    def similar(self, task_id: int) -> list[sqlite3.Row]:
-        """Tasks whose title and goal share at least two rare words with this one, the same repository first."""
-        task = self.task(task_id)
+    def similar(self, text: str, checkout: str, but: int = 0) -> list[sqlite3.Row]:
+        """Tasks whose title and goal share at least two rare words with the text, the same repository first.
+
+        but is the task that the text is from.
+        """
         total = self.db.execute("select count(*) from words").fetchone()[0]
-        score: Counter[int] = Counter()
-        shared: Counter[int] = Counter()
-        for stem in stems(f"{task['title']} {task['goal']}")[:80]:
-            found = [
+        places = [
+            [
                 row[0]
                 for row in self.db.execute(
                     "select rowid from words where words match ?", (f'{{title goal}} : "{stem}"*',)
                 )
             ]
-            if len(stem) > 2 and found and len(found) <= max(3, total // 8):
-                score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
-                shared.update(found)
-        rows = [self.task(other) for other in score if other != task_id and shared[other] > 1]
-        return sorted(
-            rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == task["checkout"] else 1)
-        )
+            for stem in stems(text)[:80]
+            if len(stem) > 2
+        ]
+        score: Counter[int] = Counter()
+        rows: list[sqlite3.Row] = []
+        # Many tasks about one subject make its words frequent. Without a result, such words count too.
+        for most in (max(3, total // 8), max(6, total // 4)):
+            if rows:
+                break
+            score.clear()
+            shared: Counter[int] = Counter()
+            for found in places:
+                if 0 < len(found) <= most:
+                    score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
+                    shared.update(found)
+            rows = [self.task(other) for other in score if other != but and shared[other] > 1]
+        return sorted(rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == checkout else 1))
 
     def recall(self, task_id: int, allowed: Callable[[sqlite3.Row], bool]) -> str:
         """Tell the agent about earlier work. Words alone are often wrong, so the agent judges, not the user."""
-        rows = [row for row in self.similar(task_id) if allowed(row)][:3]
+        task = self.task(task_id)
+        found = self.similar(f"{task['title']} {task['goal']}", task["checkout"], task_id)
+        rows = [row for row in found if allowed(row)][:3]
         if not rows:
             return ""
         text = "\n".join(

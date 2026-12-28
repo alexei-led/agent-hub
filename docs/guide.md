@@ -80,13 +80,13 @@ Do not give the hub a Tailscale address with `tailscale serve` or `tailscale fun
 ```mermaid
 flowchart LR
   text[You write<br/>what to do]:::core --> where[The page fills repositories,<br/>agent and workspace]:::core
-  where --> session[agterm opens a session,<br/>and the workspace if it is new]:::ext --> agent[The agent gets<br/>your text]:::core
+  where --> session[agterm opens a session,<br/>and the workspace if it is new]:::ext --> agent[The agent gets your text<br/>and names the session]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
 ```
 
-Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it. A field that you changed is bold.
+Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it, then continue to write. A field that you changed is bold. On a phone, the window stays above the keyboard.
 
 | Field | How the page fills it |
 |---|---|
@@ -94,9 +94,14 @@ Push "New task" or the key `n` on each view. Write what must be done in plain te
 | Repository | The first repository that you name, or the last one that you used |
 | More repositories | The other repositories that you name |
 | Agent | The agent that you used last for this account. For a private repository, only agents of its account |
-| agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
+| Workers | Only for a team: the agent of the workers. If you select none, the lead decides. For a private repository, only agents of its account |
+| agterm workspace | The workspace of the repository, also for a team. agterm creates a workspace that does not exist |
 
-The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft.
+When you stop to write, the window shows a maximum of three tasks with similar words, open or finished: below "Start", or above it on a phone. Push one to open it. Your text stays as a draft.
+
+The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
+
+The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft. In an open list, `Esc` closes only the list.
 
 ### A team
 
@@ -246,6 +251,7 @@ The agents use most commands. You use these:
 | Command | Result |
 |---|---|
 | `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
+| `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |

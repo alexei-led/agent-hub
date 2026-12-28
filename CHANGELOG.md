@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2 (2026-12-28)
+
+- In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.
+- The window for a new task keeps the cursor when an agent opens a task or when the page sends an answer.
+- The fields of a task are not locked any more after a short loss of the connection.
+- A draft stays if you close the window before the start is complete. Backspace does not close the window any more after a click on a button.
+- On a phone, the window for a new task uses the full screen, also in landscape, and fits above the keyboard. "Start" stays on the screen while you write; in landscape with the keyboard, scroll to it. All buttons are large enough to touch.
+- In the window for a new task, `Esc` in a list closes only the list, and a list of repositories stays at its position after a selection.
+- The session of a task from the page gets a short English name in agterm. The agent gives it with the new command `agent-hub name`.
+- A team starts in the agterm workspace of its repository, not in a new one.
+- While you write a new task, the window shows similar tasks. Select one to open it in place of a second task.
+- For a team, the new field "Workers" selects the agent of the workers. Without it, the lead decides.
+- A new task is private if one of its repositories is private, not only the first one. Before, agents of other accounts could read such a task. Tasks from before keep their account.
+
 ## 0.4.1 (2026-12-28)
 
 - `agent-hub phone` shows if a paired iPhone can open the page, also through Tailscale. `agent-hub phone --allow` corrects the SSH server for each localhost port. Before, a server with `DisableForwarding yes` showed terminals on the iPhone but no page.
