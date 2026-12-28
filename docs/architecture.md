@@ -43,12 +43,15 @@ sequenceDiagram
   DB-->>Page: Goal, context, answers, recommendation
   Page->>DB: All answers, for this brief
   DB-->>Hook: Answers
-  Hook->>Agent: Starts a new turn
+  Hook->>Agent: Types them in the terminal
+  Note over Agent: A new turn starts
 ```
 
 The page sends the number of the brief with the answers. If the agent sent a new brief, the server refuses the old answers.
 
-Claude Code starts the turn because its `Stop` hook uses `asyncRewake` and ends with exit code 2. In Pi, the extension sends the answer as a user message.
+Claude Code tells the agent that a text from a hook is not from the user, thus not an approval. For this reason the hook types your answer into the terminal of the agent. First it types one character. If this character does not show alone, the input has a draft or is not ready. Then the hook deletes the character and ends with exit code 2: `asyncRewake` starts the turn, but the agent can ask you again before a merge or a deletion.
+
+The hub never types an answer of autopilot. It always goes through the hook. In Pi, the extension sends the answer as a user message.
 
 ## States of a task
 
@@ -156,6 +159,7 @@ There is one database. `space` divides the tasks into personal and work tasks.
 ## Security limits
 
 - The server accepts requests only from its own page on this Mac.
-- A program that operates as you can write to the database. The hub cannot prevent this.
-- An answer on the page is not a permission. Permission prompts stay in the terminal.
+- A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
+- Your answer on the page is an approval of what the question says. Permission prompts stay in the terminal.
+- The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
 - `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

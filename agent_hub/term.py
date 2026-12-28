@@ -7,19 +7,22 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from typing import Any
 
 BUNDLED = "/Applications/agterm.app/Contents/MacOS/agtermctl"
 CHROME = re.compile(r"^[✻✽✶✳✢·*] .+ for \d+")
 NEWER_TURN = re.compile(r"^(⏺|[❯>] \S)")
+INPUT = re.compile(r"^❯(.*?)^─{3}", re.MULTILINE | re.DOTALL)
+DELETE = "\x7f"
 
 
 class TerminalError(Exception):
     """agterm refused or cannot be reached."""
 
 
-def ctl(*args: str) -> str:
+def ctl(*args: str, text: str | None = None) -> str:
     command = os.environ.get("AGTERMCTL") or shutil.which("agtermctl") or BUNDLED
     socket = os.environ.get("AGT_SOCKET") or os.environ.get("AGTERM_SOCKET")
     try:
@@ -27,6 +30,7 @@ def ctl(*args: str) -> str:
             [command, *args, *(["--socket", socket] if socket else [])],
             check=False,
             capture_output=True,
+            input=text,
             text=True,
             timeout=10,
         )
@@ -89,6 +93,48 @@ def question_on(text: str) -> str | None:
         if lines[i].startswith("⏺"):
             begin = i
     return "\n".join(lines[begin:end]).strip("⏺ \n")
+
+
+def typed(text: str) -> str | None:
+    """What stands in the input of Claude Code, or None when a dialog covers it."""
+    found = INPUT.findall(text)
+    return found[-1].strip() if found else None
+
+
+def enter(session: str, pane: str, message: str) -> bool:
+    """Type the message into Claude Code and send it. False when the input is not free.
+
+    Claude Code tells the agent that text from a hook is not from the user, thus no approval.
+    """
+    where = ("--target", session, "--pane-id", pane)
+
+    def keys(text: str) -> None:
+        ctl("session", "type", "--stdin", *where, text=text)
+
+    def until(ready: Callable[[str | None], bool], tries: int) -> str | None:
+        while True:
+            now, tries = typed(ctl("session", "text", "--lines", "60", *where)), tries - 1
+            if ready(now) or not tries:
+                return now
+            time.sleep(0.1)
+
+    # Line by line, because Claude Code takes many characters at once for a paste.
+    first, *lines = "".join(c if c == "\n" or c.isprintable() else " " for c in message).split("\n")
+    before = until(lambda now: now is not None, 100)  # a new session starts slowly
+    # A draft, a dialog and the normal mode of vim differ from a free input only in what a key does.
+    # The grey example in a free input looks like a draft.
+    keys(first[0])
+    if until(lambda now: now != before, 10) != first[0]:
+        keys(DELETE)
+        return False
+    keys(first[1:])
+    for line in lines:
+        keys(" \\")
+        keys("\n")
+        keys(line or " ")
+    keys(" ")  # closes the list of files that a word with @ opens
+    keys("\n")
+    return True
 
 
 def mark_blocked(session: str) -> None:

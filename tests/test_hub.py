@@ -200,9 +200,38 @@ def test_a_silent_stop_is_asked_about_once_and_then_shown_to_the_user(store, tas
     assert store.messages(task)[-1]["text"] == "tests pass"
 
 
-def test_the_claude_hook_wakes_the_agent_with_the_answer(store, task, monkeypatch):
-    question = ask(store, task)
+# Claude Code with only its input: a backslash before Enter makes a new line.
+TERMINAL = """#!{python}
+import sys
+from pathlib import Path
+draft, sent = Path(__file__).with_name("draft"), Path(__file__).with_name("sent")
+now = draft.read_text()
+if "type" not in sys.argv:
+    print("❯ hi\\n⏺ Done.\\n────\\n❯ " + (now or 'Try "fix it"') + "\\n────\\n  -- INSERT --")
+    sys.exit()
+keys = sys.stdin.read()
+if keys == "\\n" and not now.endswith("\\\\"):
+    sent.write_text(now)
+draft.write_text(
+    now[:-1] if keys == "\\x7f" else now + keys if keys != "\\n" else now[:-1] + keys if now.endswith("\\\\") else ""
+)
+"""
+
+
+@pytest.mark.parametrize(
+    "draft, kind, as_user",
+    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", False)],
+    ids=["free-input", "draft", "autopilot"],
+)
+def test_the_claude_hook_wakes_the_agent_with_the_answer(
+    store, task, monkeypatch, tmp_path, draft, kind, as_user
+):
+    question = ask(store, task, "Merge it\nto main?")
     hook_env(monkeypatch)
+    (tmp_path / "agtermctl").write_text(TERMINAL.format(python=sys.executable))
+    (tmp_path / "agtermctl").chmod(0o755)
+    (tmp_path / "draft").write_text(draft)
+    monkeypatch.setenv("AGTERMCTL", str(tmp_path / "agtermctl"))
     child = subprocess.Popen(
         [sys.executable, HUB, "claude-hook"], text=True, stdin=subprocess.PIPE, stderr=subprocess.PIPE
     )
@@ -211,9 +240,15 @@ def test_the_claude_hook_wakes_the_agent_with_the_answer(store, task, monkeypatc
     deadline = time.time() + 10
     while store.task(task)["waiter"] is None and time.time() < deadline:
         time.sleep(0.01)
-    store.answer(task, question, "Yes")
-    assert child.wait(10) == 2
-    assert "Answer: Yes" in child.stderr.read()
+    store.answer(task, question, "Yes\x1b @README", kind)
+    assert child.wait(10) == (0 if as_user else 2)
+    said = (tmp_path / "sent").read_text() if as_user else child.stderr.read().replace("\x1b", " ")
+    assert [line.strip() for line in said.splitlines()[1:]] == [
+        "Question: Merge it",
+        "to main?",
+        "Answer: Yes  @README",
+    ]
+    assert (tmp_path / "draft").read_text() == draft
 
 
 STATUS_LINE = """
@@ -434,7 +469,7 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     store.register(Agent("claude", "S30", "P30", "conv-30", "work"))
     store.listen("conv-30", 40)
     message = store.claim("conv-30", 40)
-    assert "It fails on Mondays" in message and "- 1 [working] Billing fails" in message
+    assert "It fails on Mondays" in message and "agent-hub history 2" in message and "Billing" not in message
     assert store.current("conv-30")["title"] == "Fix billing"
 
 

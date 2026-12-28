@@ -167,7 +167,8 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 
 | Symptom | Cause | Correction |
 |---|---|---|
-| "This session cannot take messages" | The agent started before the installation, or you typed `/clear` | Start the agent again. In Pi, type `/reload`. |
+| "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
+| The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |
 | "The question changed" | The agent asked a new question | Read the new question and answer it. |
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
