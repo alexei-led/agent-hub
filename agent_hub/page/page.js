@@ -35,6 +35,7 @@ let chosen = location.hash.slice(1),
   dropping = "", // the task that the second click drops
   picks = {},
   current = 0, // the decision that the keys select in
+  asking = "", // the question of "picks" and "current"
   drawn = ["", ""],
   noteTimer;
 const drafts = JSON.parse(saved("drafts") || "{}");
@@ -317,7 +318,8 @@ function row(x) {
 }
 const heading = (cls, text, n, more) =>
   el("h2", { class: cls }, el("span", null, text, n != null && el("b", null, ` ${n}`)), more);
-const clean = (x) => x.needs === "result" && x.state === "done" && x.left?.every(([, good]) => good);
+const clean = (x) =>
+  x.needs === "result" && x.state === "done" && x.left?.length > 0 && x.left.every(([, good]) => good);
 async function closeAll(all) {
   for (const x of all) if (!(await post("close", { task: x.id }))) return;
   note(`${count(all.length, "result")} moved to Done.`);
@@ -553,6 +555,7 @@ function write(x, placeholder, i = 0, take = null) {
       oninput: () => {
         drafts[draft] = field.value;
         saved("drafts", JSON.stringify(drafts));
+        decide(x);
       },
       onkeydown: (e) => {
         if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -564,7 +567,7 @@ function write(x, placeholder, i = 0, take = null) {
   );
   const send = (e) => {
     e.preventDefault();
-    if (field.value.trim()) (take || ((text) => reply(x, { text })))(field.value);
+    if (field.value.trim()) (take || ((text) => reply(x, { text, typed: true })))(field.value);
   };
   return el(
     "form",
@@ -575,8 +578,11 @@ function write(x, placeholder, i = 0, take = null) {
 }
 const show = (x) => post("select", { session: x.session });
 const goOn = (x) => finish(x, "continue", "A new session starts.");
-const track = async (x) =>
-  (await post("track", { session: x.session })) && stay("The agent opens a task now.");
+const track = (x) =>
+  once(
+    x,
+    async () => (await post("track", { session: x.session })) && stay(x, "The agent opens a task now."),
+  );
 const askHere = (x, n) =>
   x.id
     ? option(n, "Ask me here", "The agent asks the same question again, with answers to select.", () =>
@@ -643,14 +649,20 @@ function pilotCard(x) {
   );
 }
 function questionCard(x, head) {
-  picks[key(x)] ||= [];
+  // An answer to the question before must not become an answer to this one.
+  if (asking !== `${key(x)}/${x.question.id}`) {
+    asking = `${key(x)}/${x.question.id}`;
+    current = 0;
+  }
+  picks[asking] ||= [];
   const all = x.question.decisions,
     many = all.length > 1,
-    chosenHere = picks[key(x)],
+    chosenHere = picks[asking],
     n = all.filter((_, i) => chosenHere[i]).length,
     easy = all.every((d) => d.options.some((o) => o.pick));
   const take = (i, text) => {
-    if (!many) return reply(x, { text, undo: true });
+    if (!many) return reply(x, { text, undo: true, typed: true });
+    decide(x);
     chosenHere[i] = text;
     const left = all.findIndex((_, j) => !chosenHere[j]);
     current = left < 0 ? all.length : left;
@@ -715,6 +727,7 @@ function questionCard(x, head) {
         button(
           "plain",
           () => {
+            decide(x);
             for (const [i, d] of all.entries()) chosenHere[i] ||= d.options.find((o) => o.pick).text;
             current = all.length;
             drawTask();
@@ -723,7 +736,13 @@ function questionCard(x, head) {
         ),
       x.reachable && button("link", () => explain(x), "Explain it simply ", kbd("e")),
     ),
-    el("p", { class: "after" }, "The agent gets your answer and continues. You can undo for 3 s."),
+    el(
+      "p",
+      { class: "after" },
+      x.open
+        ? "The agent gets your answer and continues. You can undo for 3 s."
+        : "The session is closed. A new session starts with your answer.",
+    ),
     !x.autopilot &&
       easy &&
       !x.question.guarded &&
@@ -816,30 +835,27 @@ function resultCard(x, head) {
           ["All that was said stays in Done"],
         ]),
       ),
-      x.left?.length > 0 &&
+      (!x.left || x.left.length > 0) &&
         el(
           "div",
           null,
           el("h3", null, "Git"),
-          checks(x.left),
+          checks(x.left || [["The hub reads git now"]]),
           dirty &&
             el("p", { class: "small dim" }, "The hub only reads git. It never deletes a file or a branch."),
         ),
     ),
+    // The key 1 must not change its meaning when the facts from git arrive.
     options(
+      option(1, dirty ? "Move to Done, keep the files" : "Move to Done", "", close, { primary: !ask }),
       ask &&
         option(
-          1,
+          2,
           "Ask the agent to clean up",
           "It asks you before it discards work.",
           () => reply(x, { text: CLEAN }),
-          {
-            primary: true,
-          },
+          { primary: true },
         ),
-      option(ask ? 2 : 1, dirty ? "Move to Done, keep the files" : "Move to Done", "", close, {
-        primary: !ask,
-      }),
     ),
     write(x, "Or write what to do next"),
   );
@@ -1292,44 +1308,61 @@ async function post(name, data) {
     return false;
   }
 }
+// A second push of the same button must not do the same thing twice.
+const busy = new Set();
+async function once(x, run) {
+  if (busy.has(key(x))) return;
+  busy.add(key(x));
+  try {
+    await run();
+  } finally {
+    busy.delete(key(x));
+  }
+}
 // The page stays on the task after every action. Only the user moves on.
-function stay(text, undo) {
+function stay(x, text, undo) {
+  if (chosen !== key(x)) return note(text); // the user is at a different task already
   sent = { text, undo, until: Date.now() + (undo ? 3600 : 0) };
   document.activeElement?.blur();
   draw(true);
   if (undo) setTimeout(() => draw(), 3700);
 }
-async function finish(x, action, text) {
-  if (await post(action, { task: x.id })) stay(text);
-}
-async function reply(x, { text = "", answers, undo }) {
-  if (!answers && !text.trim()) return;
-  const to = key(x),
-    seen = x.needs === "terminal" ? x.text : "";
-  if (
-    !(await (x.id
-      ? post("answer", { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo })
-      : post("say", { session: x.session, seen, text })))
-  )
-    return;
-  if (x.id && !x.open) await post("continue", { task: x.id });
-  for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
-  saved("drafts", JSON.stringify(drafts));
-  delete picks[to];
-  stay(
-    answers ? `Sent ${answers.length} answers.` : text === RESULT ? "Asked for the result." : `Sent: ${text}`,
-    undo && x.question
-      ? async () => {
-          if (await post("undo", { task: x.id })) {
-            sent = null;
-            if (answers) picks[to] = answers;
-            current = answers?.length || 0;
-            draw(true);
-          }
-        }
-      : null,
-  );
-}
+const finish = (x, action, text) =>
+  once(x, async () => (await post(action, { task: x.id })) && stay(x, text));
+// typed: the text comes from the user, not from a button that asks the agent for something.
+const reply = (x, { text = "", answers, undo, typed }) =>
+  once(x, async () => {
+    const to = key(x),
+      asked = x.question && `${to}/${x.question.id}`,
+      seen = x.needs === "terminal" ? x.text : "";
+    undo &&= x.open; // a new session starts with the answer
+    const data = x.id
+      ? { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo }
+      : { session: x.session, seen, text };
+    if (!(await post(x.id ? "answer" : "say", data))) return;
+    if (x.id && !x.open) await post("continue", { task: x.id });
+    if (typed || answers) {
+      for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
+      saved("drafts", JSON.stringify(drafts));
+    }
+    delete picks[asked];
+    const back = async () => {
+      if (!(await post("undo", { task: x.id }))) return;
+      sent = null;
+      if (answers) picks[asked] = answers;
+      current = answers?.length || 0;
+      draw(true);
+    };
+    stay(
+      x,
+      answers
+        ? `Sent ${answers.length} answers.`
+        : text === RESULT
+          ? "Asked for the result."
+          : `Sent: ${text}`,
+      undo && x.question && back,
+    );
+  });
 const SIMPLER =
   "I do not understand the question. Explain it in simple words with one example, then ask it again.";
 const ASK_HERE =
@@ -1338,6 +1371,15 @@ const RESULT =
   "This task looks finished. If it is, clean up git by the rules of the repository, then run agent-hub finish with the result. If it is not, say what is left with agent-hub wait or agent-hub need. This is not an approval of a new step.";
 const CLEAN =
   "Clean up git for this task by the rules of the repository: the worktree, the local branch and the remote branch. Ask me before you discard work or use force. Then run agent-hub finish again with the same result.";
+// Who writes or selects an answer decides: autopilot must not be faster.
+function decide(x) {
+  if (!x.pick) return;
+  x.pick = null;
+  document
+    .querySelector(".pilotbox")
+    ?.replaceWith(el("p", { class: "after" }, "Autopilot is off for this task. You decide."));
+  post("autopilot", { task: x.id, on: false });
+}
 const explain = (x) => reply(x, { text: SIMPLER, undo: true });
 const pilot = (x) => post("autopilot", { task: x.id, on: !x.autopilot });
 
@@ -1796,6 +1838,7 @@ addEventListener("keydown", (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.repeat && !/^([jk]|Arrow.*)$/.test(e.key)) return;
   const x = shown,
     all = order(),
     at = all.findIndex((y) => key(y) === chosen),

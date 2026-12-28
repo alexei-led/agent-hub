@@ -221,7 +221,9 @@ class View:
                 if time.time() - self.left.get(number, (0, []))[0] > LEFT_AGE:
                     with self.lock:
                         places = self.store.places(number)
-                    self.left[number] = (time.time(), self._left(row, [tuple(place) for place in places]))
+                    facts = self._left(row, [tuple(place) for place in places])
+                    if number in self.ending:
+                        self.left[number] = (time.time(), facts)
             time.sleep(2)
 
     def _left(self, row: sqlite3.Row, places: list[tuple[str, str, str]]) -> list[tuple[str, bool]]:
@@ -352,6 +354,7 @@ class View:
             self.ending[row["id"]] = row
         else:
             self.ending.pop(row["id"], None)
+            self.left.pop(row["id"], None)  # the next result can leave something different
         stopped = node and needs == "terminal"
         text, dialog = self._shown(node) if stopped else ("", "")
         said = self.store.messages(row["id"]) if full else self.store.highlights(row["id"])
@@ -563,6 +566,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     more += [TEAM] if body.get("team") else []
     space = accounts.owner(folder, []) or account
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more))
+    for path in folders:
+        store.works_in(task, config.checkout(path), path, "")
     store.recall(task, lambda row: not accounts.closed(row, agent))
     return task
 
@@ -608,12 +613,15 @@ def close(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     sessions = term.sessions()
     node = sessions.get(task["session"])
     if node:
-        if any(task["session"] == other["session"] for other in store.tasks(time.time())):
+        opened = {other["session"]: other["id"] for other in store.tasks(time.time())}
+        if task["session"] in opened:
             return store.read(task["id"])  # the agent has a new task in this session
         # agterm closes the companions with their lead.
         team = [node, *(other for other in sessions.values() if other.get("parent") == task["session"])]
-        if any(member.get("status") == "active" for member in team):
-            raise HubError("an agent of this task still works, close the task when its turn ends")
+        if any(member.get("status") in ("active", "blocked") for member in team):
+            raise HubError("an agent of this task still works or asks something, look at its terminal first")
+        if number := next((opened[member["id"]] for member in team if member["id"] in opened), 0):
+            raise HubError(f"a companion of this task has its own open task {number}")
         term.ctl("session", "close", "--undoable", "--target", task["session"])
         reread()
     store.read(task["id"])
@@ -643,6 +651,8 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[s
         task, text = store.task(int(body["task"])), body.get("text")
         if body.get("answers") and task["question"]:
             decisions = json.loads(store.message(task["question"])["decisions"])
+            if len(body["answers"]) != len(decisions):
+                raise HubError("the question changed, read the new one first")
             text = brief.compose(decisions, [str(answer) for answer in body["answers"]])
         still_asks(task["session"], body.get("seen"))
         store.answer(task["id"], body.get("question"), str(text), hold=HOLD if body.get("undo") else 0)

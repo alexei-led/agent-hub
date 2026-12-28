@@ -469,6 +469,8 @@ class Store:
                 "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
             )
             self._set(task_id, state="asking", question=last["question"])
+            # The time of autopilot starts again. If not, it answers what the user just took back.
+            self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
             self._index(task_id)
 
     def autopilot(self, task_id: int, on: bool) -> None:
@@ -551,14 +553,12 @@ class Store:
         ).fetchone()
         return bool(last and last["kind"] == "unfinished")
 
-    def works_in(self, conversation: str, checkout: str, folder: str, branch: str) -> None:
+    def works_in(self, task_id: int, checkout: str, folder: str, branch: str) -> None:
         with self.write():
-            task = self.current(conversation)
-            if task:
-                self.db.execute(
-                    "insert or ignore into place(task,checkout,folder,branch) values(?,?,?,?)",
-                    (task["id"], checkout, folder, branch),
-                )
+            self.db.execute(
+                "insert or ignore into place(task,checkout,folder,branch) values(?,?,?,?)",
+                (task_id, checkout, folder, branch),
+            )
 
     # Reading
 

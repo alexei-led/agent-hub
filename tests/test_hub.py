@@ -110,7 +110,11 @@ def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
     store.answer(task, question, "Yes", hold=60)
     store.listen("conv-1", 10)
     assert store.claim("conv-1", 10) == ""
+    store.autopilot(task, True)
+    store.db.execute("update task set autopilot=1")  # its 10 seconds are over
     store.undo(task)
+    assert store.pick(store.task(task))[1] > time.time() + 9  # and start again
+    store.autopilot(task, False)
     assert store.task(task)["question"] == question
     store.answer(task, question, "No")
     assert "Answer: No" in store.claim("conv-1", 10)
@@ -639,16 +643,22 @@ def test_results_wait_for_the_user_and_then_go_to_done(hub, store, agterm, monke
     agterm["T5"] = node("T5", "completed")
     agterm["T6"] = {**node("T6", "active"), "parent": "T5"}
     assert hub("POST", "/api/close", {"task": 6})[0] == 409  # a companion works
+    agterm["T6"]["status"] = "blocked"
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # or asks the user something
     agterm["T6"]["status"] = "completed"
+    worker = Agent("claude", "T6", "Q6", "c6")
+    own = store.start(worker, "The own task of the companion", "/code/shop", [])
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # or has its own open task
+    store.dismiss(own)
     agterm["T1"] = node("T1", "completed")
     store.start(Agent("claude", "T1", "Q1", "c1"), "The next task in the same session", "/code/shop", [])
     for number in (6, 1, 2, 3):
         assert hub("POST", "/api/close", {"task": number})[0] == 200
     assert closed == ["T5"]
     titles, total, projects = done(limit=2)
-    assert (len(titles), total, sorted(projects)) == (2, 4, ["/code/docs", "/code/shop"])
-    assert set(done(project="/code/shop")[0]) == {"Task 1", "Task 5"}
-    assert done(failed=1)[0] == ["Task 0"]
+    assert (len(titles), total, sorted(projects)) == (2, 5, ["/code/docs", "/code/shop"])
+    assert set(done(project="/code/docs")[0]) == {"Task 0", "Task 2"}
+    assert done(failed=1)[0] == ["The own task of the companion", "Task 0"]
     assert hub("GET", "/api/done?limit=x")[0] == 400
 
 
@@ -713,6 +723,11 @@ def test_the_result_shows_what_is_left_in_git(tmp_path):
         ("1 commit of fix not pushed", False),
     ]
     assert left(merged=True)[1] == ("Branch fix is merged, but not removed", False)
+    git("remote", "add", "origin", str(tmp_path / "nowhere"))
+    assert config.left(str(main), str(main), "main", False)[1] == ("1 commit in shop not pushed", False)
+    (main / ".git/index").write_text("broken")
+    assert config.left(str(main), str(main), "main", False)[0] == ("git does not answer in shop", False)
+    (main / ".git/index").unlink()
     git("worktree", "remove", str(side))
     git("branch", "-D", "fix")
     assert left() == [("Worktree shop.worktrees/fix is removed", True), ("Branch fix is removed", True)]
