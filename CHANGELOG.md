@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 (2026-12-28)
 
 - In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.
 - The window for a new task keeps the cursor when an agent opens a task or when the page sends an answer.
