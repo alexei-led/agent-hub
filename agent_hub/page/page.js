@@ -1594,13 +1594,6 @@ function mentioned(text) {
   }
   return places.sort((a, b) => a[0] - b[0]).map((place) => place[1]);
 }
-function short(text) {
-  const line = text
-    .trim()
-    .split("\n")[0]
-    .replace(/^[^:]{0,20}(team|команд[уа])[^:]{0,20}:\s*/i, "");
-  return line.length <= 32 ? line : line.slice(0, 33).replace(/\s+\S*$/, "");
-}
 function guess() {
   const text = $("text").value,
     names = mentioned(text),
@@ -1619,7 +1612,8 @@ function guess() {
       allowed.find((l) => account(l) === home) ||
       allowed[0] ||
       "",
-    workspace = over.workspace || (team && short(text)) || named(project)?.workspace || project;
+    workers = team && allowed.includes(over.workers) ? over.workers : "", // empty: the lead decides
+    workspace = over.workspace || named(project)?.workspace || project;
   const fault = unknown
     ? `“${unknown}” is not in your project folders.`
     : !text.trim()
@@ -1637,6 +1631,7 @@ function guess() {
     only,
     home,
     launch,
+    workers,
     workspace,
     unknown,
     fault,
@@ -1652,11 +1647,12 @@ const FIELDS = [
   ["project", "In", "Repository", (g) => g.project || "?"],
   ["also", "Also", "More repositories", (g) => g.also.join(", ")],
   ["launch", "Agent", "Agent", (g) => agentName(g.launch) || "?"],
+  ["workers", "Workers", "Agent for the workers", (g) => agentName(g.workers) || "The lead decides"],
   [
     "workspace",
     "Workspace",
     "agterm workspace",
-    (g) => g.workspace + (g.workspace && g.fresh ? " (new)" : ""),
+    (g) => (g.workspace ? g.workspace + (g.fresh ? " (new)" : "") : "?"),
   ],
 ];
 function choices(g) {
@@ -1664,7 +1660,18 @@ function choices(g) {
     has = (name) => name.toLowerCase().includes(typed.toLowerCase()),
     names = setup.projects.map((p) => p.name).filter(has),
     closed = (name) => setup.private.includes(named(name).space) && `Only agents of ${named(name).space}`,
-    unknown = { text: `Use “${typed}”`, why: "No project folder has this name.", value: typed };
+    unknown = { text: `Use “${typed}”`, why: "No project folder has this name.", value: typed },
+    agents = (selected) =>
+      setup.launch.map((l) => {
+        const off = g.only && l.split(" ")[1] !== g.only;
+        return {
+          text: agentName(l),
+          value: l,
+          on: l === selected,
+          off,
+          why: off && `A repository of this task is ${g.only}.`,
+        };
+      });
   // text, value, why, on, off
   return {
     team: () => [
@@ -1689,17 +1696,11 @@ function choices(g) {
           why: closed(name),
           value: g.also.includes(name) ? g.also.filter((n) => n !== name) : [...g.also, name],
         })),
-    launch: () =>
-      setup.launch.map((l) => {
-        const off = g.only && l.split(" ")[1] !== g.only;
-        return {
-          text: agentName(l),
-          value: l,
-          on: l === g.launch,
-          off,
-          why: off && `A repository of this task is ${g.only}.`,
-        };
-      }),
+    launch: () => agents(g.launch),
+    workers: () => [
+      { text: "The lead decides", on: !g.workers, why: "It selects an agent for each worker." },
+      ...agents(g.workers),
+    ],
     workspace: () => [
       ...setup.workspaces.filter(has).map((name) => ({ text: name, value: name, on: name === g.workspace })),
       ...(typed && !setup.workspaces.includes(typed)
@@ -1779,9 +1780,11 @@ function drawPicker() {
 }
 function fill() {
   if (!setup) return;
-  const g = guess();
+  const g = guess(),
+    // A selected agent that the repository does not take has no effect.
+    set = (name) => over[name] !== undefined && (name === "also" || over[name] === g[name]);
   $("chips").replaceChildren(
-    ...FIELDS.map(([name, label, long, value]) =>
+    ...FIELDS.filter(([name]) => name !== "workers" || g.team).map(([name, label, long, value]) =>
       el(
         "button",
         {
@@ -1789,7 +1792,7 @@ function fill() {
           "data-field": name,
           "aria-expanded": `${picker === name}`,
           "aria-label": `${long}: ${value(g) || "none"}. Change`,
-          class: `chip${over[name] !== undefined ? " set" : ""}${
+          class: `chip${set(name) ? " set" : ""}${
             g.unknown &&
             (name === "also" ? g.also : name === "project" ? [g.project] : []).includes(g.unknown)
               ? " bad"
@@ -1817,7 +1820,11 @@ function fill() {
   $("plan").textContent =
     g.fault ||
     `Start opens ${agentName(g.launch)} in ${[g.project, ...g.also].join(", ")}, in the ${g.fresh ? "new " : ""}workspace “${g.workspace}”.${
-      g.team ? " It leads a team." : ""
+      !g.team
+        ? ""
+        : g.workers
+          ? ` It leads a team. The workers are ${agentName(g.workers)}.`
+          : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
   $("start").disabled = starting || !!g.fault;
 }
@@ -1895,6 +1902,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
     launch: g.launch,
     workspace: g.workspace,
     team: g.team,
+    workers: g.workers,
     autopilot: $("pilot").checked,
     goal: report?.goal,
   });
