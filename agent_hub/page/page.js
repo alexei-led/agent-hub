@@ -1267,9 +1267,10 @@ function draw(force) {
     known = [...other, ...state.now, ...state.sessions],
     found = known.find((x) => key(x) === chosen),
     opened = !found && state.now.find((x) => `s${x.session}` === chosen);
-  if (opened && $("new").open) return; // open() takes the focus and the entry of the window in the history
-  if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
-  if (found) {
+  // The agent opened a task for the session on the page. open() takes the focus, so it waits for the window.
+  if (opened && !$("new").open) return open(key(opened), true);
+  if (opened) shown = opened;
+  else if (found) {
     shown = found;
     if (sent && found.needs && Date.now() > sent.until + 1500) sent = null;
   } else if (!chosen || !sent) shown = null;
@@ -1728,8 +1729,10 @@ function drawPicker() {
           onclick: () => {
             over[picker] = c.value;
             if (!many) return closePicker();
+            const at = box.scrollTop;
             fill();
-            if (!touch.matches) $("picks").querySelector("input").focus();
+            $("picks").querySelector(".choices").scrollTop = at;
+            if (!touch.matches) $("picks").querySelector("input").focus({ preventScroll: true });
           },
         },
         el("span", null, c.on ? "✓" : ""),
@@ -1941,6 +1944,11 @@ addEventListener("keydown", (e) => {
     return $("new").querySelector("form").requestSubmit();
   }
   if ($("new").open) {
+    // WebKit does not let "cancel" stop the third Esc.
+    if (e.key === "Escape" && picker && !e.isComposing) {
+      e.preventDefault();
+      return closePicker();
+    }
     // In WebKit, a click on a button or a box takes the focus from the text and gives it to nothing.
     const field = e.target.matches("textarea, input:not([type=checkbox])"),
       push = e.key === " " && e.target.matches("button, input");

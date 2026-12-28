@@ -873,6 +873,9 @@ dialog .titlebar {
 .choices button:focus-visible {
   background: var(--hover);
 }
+.choices button:focus-visible {
+  outline-offset: -2px; /* the list cuts off what is outside */
+}
 .choices small {
   color: var(--dim);
   align-self: center;
@@ -1012,6 +1015,9 @@ input[type="checkbox"] {
   #version {
     margin-left: auto;
   }
+}
+/* The window uses the full screen of a phone, also in landscape. */
+@media (max-width: 820px), (pointer: coarse) and (max-height: 500px) {
   #new {
     width: 100%;
     height: var(--height, 100dvh);
