@@ -205,7 +205,7 @@ def test_find_reads_everything_that_was_said(store, text, found):
     "text, project, found",
     [
         ("Invoice was sent twice again", "", [1, 2]),
-        ("The invoice is sent twice", "/w/shop", [2, 1]),
+        ("Invoice sent twice", "/w/shop", [2, 1]),
         ("A new invoice", "", []),
         ("", "", []),
     ],
@@ -220,10 +220,17 @@ def test_a_draft_finds_similar_tasks(hub, store, text, project, found):
     assert all({"title", "state", "since", "repos"} <= set(row) for row in rows)
 
 
+def test_a_subject_that_comes_back_often_still_finds_its_tasks(store):
+    for _ in range(4):  # one more than a rare word can have
+        store.finish(LEAD, "Merged", True) if store.current("conv-1") else None
+        store.start(LEAD, "Invoice sent twice", "/w", [])
+    assert len(store.similar("Invoice sent twice", "/w")) == 4
+
+
 @pytest.mark.parametrize(
     "text, name",
     [
-        ("Please fix the sign-in retry, it fails on Mondays", "fix sign-in retry"),
+        ("Team: please fix the sign-in retry, it fails on Mondays", "fix sign-in retry"),
         ("Почини вход: он падает", "shop task"),
         ("Проверь billing", "billing task"),
         ("agent-hub", "agent-hub task"),
@@ -894,6 +901,13 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     assert "pi work" in message and "`pi-work`" in message and "agent-hub name" in message
     assert store.current("conv-30")["goal"] == "It fails on Mondays"
     assert store.current("conv-30")["title"] == "Fix billing"
+
+    # A private repository that is not the first one makes the task private too.
+    monkeypatch.setattr(Config, "owner", lambda _, path, refs: "work" if path.endswith("api") else "personal")
+    mixed = {**order, "text": "agent-hub", "also": team["also"], "team": True}
+    assert json.loads(hub("POST", "/api/begin", mixed)[1]) == {"task": 3}
+    assert "agent-hub task" in opened[-1] and store.task(3)["space"] == "work"
+    assert "only agents of the account work" in store.messages(3)[0]["text"]
 
 
 @pytest.mark.parametrize(

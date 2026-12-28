@@ -61,11 +61,12 @@ WORKERS = (
     " The user selected the agent of the workers: {agent}. Start each worker with its launch command, `{command}`. "
     "It can be a function of an interactive zsh: /bin/zsh -lic."
 )
+LIMIT = " A repository of this task is private: use only agents of the account {account} for the workers."
 # Two words of this length always fit in the name of a session.
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,14}")
 COMMON = re.compile(
     "an|the|and|or|but|of|to|in|on|at|for|from|with|by|as|is|are|was|be|its?|this|that|these|there|we|you|me|my|our|"
-    "your|us|so|if|when|then|not?|do|does|can|could|should|would|will|must|have|has|please|need|want",
+    "your|us|so|if|when|then|not?|do|does|can|could|should|would|will|must|have|has|please|need|want|team",
     re.IGNORECASE,
 )
 WHY = {
@@ -598,13 +599,16 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     team = TEAM if body.get("team") else ""
     if team and (workers := body.get("workers")):
         team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
+    elif team and any(map(accounts.private, owners.values())):
+        team += LIMIT.format(account=account)
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
     session = open_session(command, session_name(text, folder), folder, "", name)
     reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [team] if team else []
-    space = owners[folder] or account
+    # One private repository makes the task private: other accounts must not read it.
+    space = next(filter(accounts.private, owners.values()), owners[folder]) or account
     goal = str(body.get("goal") or "")
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:

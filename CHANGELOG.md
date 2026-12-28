@@ -11,6 +11,7 @@
 - A team starts in the agterm workspace of its repository, not in a new one.
 - While you write a new task, the window shows similar tasks. Select one to open it in place of a second task.
 - For a team, the new field "Workers" selects the agent of the workers. Without it, the lead decides.
+- A new task is private if one of its repositories is private, not only the first one. Before, agents of other accounts could read such a task.
 
 ## 0.4.1 (2026-12-28)
 
