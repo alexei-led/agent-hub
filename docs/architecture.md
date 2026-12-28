@@ -172,29 +172,54 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 
 ## Modules
 
-| File | Function |
-|---|---|
-| `store.py` | Tasks, messages, and all rules about states |
-| `brief.py` | Reads the Markdown of a question. Refuses a question that has no context. |
-| `config.py` | Accounts, spaces and launch commands from `config.json` |
-| `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
-| `server.py`, `page/` | The page and its API |
-| `term.py` | All calls to `agtermctl`, and the question on a screen |
-| `cli.py`, `install.py` | Commands and installation |
-| `pi/index.ts` | The Pi extension |
+| File                    | Function                                                                  |
+| ----------------------- | ------------------------------------------------------------------------- |
+| `store.py`              | Tasks, messages, and all rules about states                               |
+| `brief.py`              | Reads the Markdown of a question. Refuses a question that has no context. |
+| `config.py`             | Accounts, spaces and launch commands from `config.json`                   |
+| `hooks.py`              | The code in the hooks of Claude Code, Pi and agterm                       |
+| `server.py`, `page/`    | The page and its API                                                      |
+| `term.py`               | All calls to `agtermctl`, and the question on a screen                    |
+| `cli.py`, `install.py`  | Commands and installation                                                 |
+| `log.py`                | The log for diagnosis                                                     |
+| `trace.py`, `doctor.py` | Reports from the log and the database. They only read.                    |
+| `pi/index.ts`           | The Pi extension                                                          |
+
+## The log
+
+```mermaid
+flowchart LR
+  server[Server]:::core --> log[(log/DATE.jsonl)]:::store
+  cli[Commands<br/>and hooks]:::core --> log
+  pi[Pi extension]:::core --> log
+  page[Page]:::core -->|/api/log| server
+  log --> trace[trace and doctor]:::core
+  db[(hub.db)]:::store --> trace
+  trace --> report[Something is wrong]:::core --> agent[Agent]:::ext
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
+```
+
+The log is in files, not in a table: each write to the database makes the server build its state again, and the log must work when the database does not.
+
+One line is one event: `at`, `v`, `by`, `pid`, `what`, and if they apply `why` (a code), `task`, `q` (the message with the question), `msg`, `session` and numbers. `log.py` drops a value that is not a number or a code, so text and paths do not get in. A write that fails is silent: the log must not stop the hub.
+
+The store writes its events after the commit, so a change that was rolled back is not in the log. A loop writes the same fault at most one time each minute.
 
 ## Failures
 
-| Failure | Result |
-|---|---|
-| agterm has no events | The server reads the tree each 1.5 seconds. |
-| The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
+| Failure                                        | Result                                                                                                                                                                                                                       |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| agterm has no events                           | The server reads the tree each 1.5 seconds.                                                                                                                                                                                  |
+| The server stops                               | Agents can report. The page shows an error. `agent-hub open` starts the server again.                                                                                                                                        |
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
-| The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
-| The session closes | The task moves to "Needs you". You can continue it. |
-| agterm does not answer | The page shows the error and the last known sessions. |
-| `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
-| `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |
+| The hook stops                                 | The answer stays in the database. The hook of the next turn gives it to the agent.                                                                                                                                           |
+| The session closes                             | The task moves to "Needs you". You can continue it.                                                                                                                                                                          |
+| agterm does not answer                         | The page shows the error and the last known sessions.                                                                                                                                                                        |
+| `gh` is missing, or cannot read a repository   | There is no hint from its pull requests.                                                                                                                                                                                     |
+| `config.json` has an error                     | The page shows the error. Agents do not get your answers until you correct the file.                                                                                                                                         |
 
 ## Security limits
 
@@ -202,4 +227,5 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
+- The log and the reports have no text. A kept screen has the text of a terminal; the hub keeps none for a `private` account.
 - `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

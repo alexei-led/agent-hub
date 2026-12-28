@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import sys
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 from agent_hub import __version__, brief, config, doctor, hooks, log, term, trace
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store
+from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
 
 NAME = "agent-hub"
 URL = f"http://127.0.0.1:{PORT}/"
@@ -318,6 +319,14 @@ def main() -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+    except (PermissionError, sqlite3.OperationalError) as error:
+        log.failed("command.error", error, call=args.command)
+        print(
+            f"agent-hub: cannot write {trace.short(database())}: {type(error).__name__}. "
+            "In the sandbox of an agent, run this command outside the sandbox.",
+            file=sys.stderr,
+        )
+        return 1
     except Exception as error:
         log.failed("command.error", error, call=args.command)
         raise

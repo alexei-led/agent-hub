@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- "Something is wrong" on a task: write what you expected, and a new task for an agent gets your sentence with the data of the hub.
+- `agent-hub trace TASK` shows the way of each answer to the agent, and the step where it stops.
+- `agent-hub doctor` shows what is not as it must be, with the evidence, and numbers for the last week.
+- The hub keeps a local log for 14 days: only numbers, codes and times. If it cannot type your answer, it also keeps the screen of that terminal for 7 days, but not for a private account.
+- A command that cannot write the database says so in one line.
+- After the update, type `/reload` in Pi.
+
 ## 0.3.2 (2026-12-28)
 
 - The page operates in the agterm application on an iPhone and on a second Mac. Before, it showed only `not from this Mac`.

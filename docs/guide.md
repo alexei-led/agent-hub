@@ -14,31 +14,31 @@ The left side is the list of tasks. The right side is one task, with all that yo
 
 The page stays on the task after your answer. You select when to go to the next one. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
 
-| List | Contents |
-|---|---|
-| Autopilot | Questions that [autopilot](#autopilot) answers now, and its answers of the last hour |
-| Needs you | Questions and stops. The longest wait is first |
-| Results to read | [Finished tasks](#the-end-of-a-task) that you did not move to Done |
-| At work | Tasks that continue without you, by agterm workspace |
-| Other sessions | Claude Code and Pi sessions without a task that you can [track](#track-a-session-that-already-runs) |
+| List            | Contents                                                                                            |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| Autopilot       | Questions that [autopilot](#autopilot) answers now, and its answers of the last hour                |
+| Needs you       | Questions and stops. The longest wait is first                                                      |
+| Results to read | [Finished tasks](#the-end-of-a-task) that you did not move to Done                                  |
+| At work         | Tasks that continue without you, by agterm workspace                                                |
+| Other sessions  | Claude Code and Pi sessions without a task that you can [track](#track-a-session-that-already-runs) |
 
 The colored word in each row says what the task is: a decision, a permission, a stop, a result. Orange means that you must act.
 
 In the time strip, blue is work, orange is the wait for you now, gray is a wait for you before, stripes are a wait for someone else.
 
-| Key | Action |
-|---|---|
-| `1` to `9` | Select this answer |
-| `Enter` | Send the answers, then go to the next task that needs you |
-| `u` | Take the answer back |
-| `r` `e` | Write to the agent, or ask for a simpler question |
-| `j` `k` | Go to the next or previous task |
-| `a` | Start or stop autopilot for this task |
-| `o` | Show the terminal |
-| `/` | Find a task |
-| `n` | Write a new task |
-| `d` | Show finished tasks |
-| `?` | Show all keys |
+| Key        | Action                                                    |
+| ---------- | --------------------------------------------------------- |
+| `1` to `9` | Select this answer                                        |
+| `Enter`    | Send the answers, then go to the next task that needs you |
+| `u`        | Take the answer back                                      |
+| `r` `e`    | Write to the agent, or ask for a simpler question         |
+| `j` `k`    | Go to the next or previous task                           |
+| `a`        | Start or stop autopilot for this task                     |
+| `o`        | Show the terminal                                         |
+| `/`        | Find a task                                               |
+| `n`        | Write a new task                                          |
+| `d`        | Show finished tasks                                       |
+| `?`        | Show all keys                                             |
 
 You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. Open the hub session there. agterm brings the page to the iPhone through its SSH connection, thus you set up nothing more. To speak a text, use the dictation of the Mac or the iPhone.
 
@@ -55,13 +55,13 @@ flowchart LR
 
 Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it. A field that you changed is bold.
 
-| Field | How the page fills it |
-|---|---|
-| One agent or a team | A team, if the text contains "team" |
-| Repository | The first repository that you name, or the last one that you used |
-| More repositories | The other repositories that you name |
-| Agent | The agent that you used last for this account. For a private repository, only agents of its account |
-| agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
+| Field               | How the page fills it                                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One agent or a team | A team, if the text contains "team"                                                                                                                   |
+| Repository          | The first repository that you name, or the last one that you used                                                                                     |
+| More repositories   | The other repositories that you name                                                                                                                  |
+| Agent               | The agent that you used last for this account. For a private repository, only agents of its account                                                   |
+| agterm workspace    | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
 
 The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft.
 
@@ -162,25 +162,62 @@ When autopilot answers, agterm shows a notification. The list shows the answer u
 
 An agent can leave a question to you, but it must give one of these reasons. The page shows the reason.
 
-| Reason | Not a reason |
-|---|---|
-| Data is lost for good | A merged branch or a clean worktree |
-| It costs money | |
-| Users get a new version or a deployment | A push, a pull request or a merge |
-| A person gets a message | A request for a review |
+| Reason                                  | Not a reason                        |
+| --------------------------------------- | ----------------------------------- |
+| Data is lost for good                   | A merged branch or a clean worktree |
+| It costs money                          |                                     |
+| Users get a new version or a deployment | A push, a pull request or a merge   |
+| A person gets a message                 | A request for a review              |
 
 The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
+
+## Something is wrong
+
+The hub keeps a log of what it did. From this log, an agent can find a fault of the hub and correct it.
+
+```mermaid
+flowchart LR
+  push[Something is wrong<br/>on a task]:::up --> say[You write what<br/>you expected]:::up
+  say --> window[New task window with<br/>trace and doctor]:::core
+  window -->|Start| agent[An agent in the<br/>agent-hub repository]:::ext
+  agent --> test[A test that shows<br/>the fault, then the fix]:::ext
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+Open the task where you saw the fault, push "Something is wrong" and write one sentence. The window has your sentence and the data of the hub. Read the text before you push "Start". The page selects the repository `agent-hub` if it is in your project folders.
+
+`agent-hub trace 12` shows the way of each question and message of task 12, and the step where it stops:
+
+```
+question 41 · 12-28 12:00:03 · 1 decision, with a recommendation
+  ✓ asked     12-28 12:00:03  +0.0 s
+  ✓ shown     12-28 12:00:04  +1.0 s       on the page
+  ✓ answered  12-28 12:03:10  +3 min 6 s   by you on the page
+  ✓ claimed   12-28 12:03:10  +0.2 s       by process 4412
+  ✗ typed     12-28 12:03:12  +1.6 s       not typed: the input of the terminal had a draft. ...
+```
+
+`agent-hub doctor` compares what must be so with what is so. It prints only what differs: a code, the expected and the actual value, a command that shows it and the place in the code. Then it gives numbers for the last 7 days. It ends with 1 if something differs.
+
+The log is in `~/.local/state/agent-hub/log`, one file for each day, for 14 days. It has only numbers, codes and times: no text of a task and no name of a project. The reports have the same limit.
+
+One file has text. If the hub cannot type your answer, it keeps the last 60 lines of that terminal in `~/.local/state/agent-hub/screens` for 7 days. A report gives only the path of the file. The hub does not keep the screen for an account with `private`.
 
 ## Commands
 
 The agents use most commands. You use these:
 
-| Command | Result |
-|---|---|
-| `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
-| `agent-hub peers` | Lists the open tasks |
-| `agent-hub history 12` | Shows all messages of task 12 |
-| `agent-hub history --find TEXT` | Finds old tasks |
+| Command                         | Result                                                           |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `agent-hub open`                | Opens the page. The hub runs in the agterm workspace `agent-hub` |
+| `agent-hub peers`               | Lists the open tasks                                             |
+| `agent-hub history 12`          | Shows all messages of task 12                                    |
+| `agent-hub history --find TEXT` | Finds old tasks                                                  |
+| `agent-hub trace 12`            | Shows where the way of an answer stops                           |
+| `agent-hub doctor`              | Shows what is not as it must be                                  |
 
 ## Accounts and routers
 
@@ -225,35 +262,37 @@ flowchart LR
 
 An agent on your work account can do a personal task. The page then shows the task as personal.
 
-| Key | Meaning |
-|---|---|
-| `owners` | GitHub owners, as regular expressions |
-| `folders` | Folders without a GitHub remote |
-| `claude` | `CLAUDE_CONFIG_DIR` of this account |
-| `pi` | Parent folder of the Pi sessions of this account |
-| `private` | Agents on other accounts cannot read or start these tasks |
-| `projects` | Folders with repositories. You can start a task in each repository. |
-| `launch` | Command for `agent account router`. `*` is the name of the router profile |
+| Key        | Meaning                                                                   |
+| ---------- | ------------------------------------------------------------------------- |
+| `owners`   | GitHub owners, as regular expressions                                     |
+| `folders`  | Folders without a GitHub remote                                           |
+| `claude`   | `CLAUDE_CONFIG_DIR` of this account                                       |
+| `pi`       | Parent folder of the Pi sessions of this account                          |
+| `private`  | Agents on other accounts cannot read or start these tasks                 |
+| `projects` | Folders with repositories. You can start a task in each repository.       |
+| `launch`   | Command for `agent account router`. `*` is the name of the router profile |
 
 The hub gets the router profile from the agent:
 
-| Agent | Router | Profile |
-|---|---|---|
-| Claude Code | claude-router | `CLAUDE_ROUTER_PROVIDER`, for example `codex` |
-| Pi | pi-model-router | The model of the session, for example `router/mixed` |
+| Agent       | Router          | Profile                                              |
+| ----------- | --------------- | ---------------------------------------------------- |
+| Claude Code | claude-router   | `CLAUDE_ROUTER_PROVIDER`, for example `codex`        |
+| Pi          | pi-model-router | The model of the session, for example `router/mixed` |
 
 Each `launch` line without `*` is a choice for a new task. If there is no line for a profile, a continued task uses the line without a profile.
 
 ## Problems
 
-| Symptom | Cause | Correction |
-|---|---|---|
-| Only "Open the terminal", and no field for an answer | A permission prompt, a login or a different dialog covers the input of the terminal | Answer it in the terminal. The hub does not approve permissions. |
-| "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
-| The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
-| An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |
-| "The question changed" | The agent asked a new question | Read the new question and answer it. |
-| "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
-| A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
+| Symptom                                                            | Cause                                                                               | Correction                                                       |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Only "Open the terminal", and no field for an answer               | A permission prompt, a login or a different dialog covers the input of the terminal | Answer it in the terminal. The hub does not approve permissions. |
+| "This session cannot take messages"                                | The agent had no turn after the installation, or you typed `/clear`                 | In Claude Code, send a message. In Pi, type `/reload`.           |
+| The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode    | Send or delete the draft. Then answer again.                     |
+| An answer shows "not picked up yet"                                | The agent works                                                                     | Wait until the turn ends.                                        |
+| "The question changed"                                             | The agent asked a new question                                                      | Read the new question and answer it.                             |
+| "The hub server does not answer"                                   | The `agent-hub` session closed                                                      | Type `agent-hub open`.                                           |
+| A task is in the wrong space                                       | No rule matches its repository                                                      | Add the owner or the folder. New tasks use the new rule.         |
 
-Data is in `~/.local/state/agent-hub/hub.db`. Only your user can read this file.
+For a different problem, type `agent-hub doctor`.
+
+Data is in `~/.local/state/agent-hub`: the database `hub.db`, the log and the kept screens. Only your user can read these files.
