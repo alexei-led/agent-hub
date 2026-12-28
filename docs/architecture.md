@@ -103,6 +103,8 @@ sequenceDiagram
   Server-->>Agent: Your text, or "read task 12"
 ```
 
+For a team, the text of the lead has the rules for its workers and, if you selected an agent for them, its launch command. The server examines this agent as it examines the lead: it must be in `config.json`, and a private repository takes only agents of its account.
+
 The search for similar tasks is the same for a draft on the page (`/api/similar`) and for the agent of a new task. The page shows all tasks, but an agent gets only those that its account can read.
 
 If the worktree of a continued task is gone, the session starts in the main checkout.

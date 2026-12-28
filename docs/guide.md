@@ -94,7 +94,8 @@ Push "New task" or the key `n` on each view. Write what must be done in plain te
 | Repository | The first repository that you name, or the last one that you used |
 | More repositories | The other repositories that you name |
 | Agent | The agent that you used last for this account. For a private repository, only agents of its account |
-| agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
+| Workers | Only for a team: the agent of the workers. If you select none, the lead decides. For a private repository, only agents of its account |
+| agterm workspace | The workspace of the repository, also for a team. agterm creates a workspace that does not exist |
 
 Below the text, the page shows a maximum of three tasks with similar words, open or finished. Push one to read it. Your text stays as a draft.
 

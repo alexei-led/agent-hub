@@ -55,6 +55,10 @@ TEAM = (
     'agtermctl session new --parent "$AGTERM_SESSION_ID" with the usual options. The workers ask you, and you '
     "collect what the user must decide into one agent-hub need."
 )
+WORKERS = (
+    " The user selected the agent of the workers: {agent}. Start each worker with its launch command, `{command}`. "
+    "It can be a function of an interactive zsh: /bin/zsh -lic."
+)
 WHY = {
     "silent": "The agent stopped and gave no reason",
     "closed": "The session closed before the task was finished",
@@ -549,6 +553,17 @@ def where(accounts: config.Config) -> dict[str, Any]:
 Reread = Callable[[], None]
 
 
+def launch_command(accounts: config.Config, agent: str, owners: dict[str, str]) -> str:
+    """The command of an agent that the user selected. owners has the account of each repository."""
+    command = accounts.launch.get(agent)
+    if not command or "*" in command:
+        raise HubError(f"config.json has no launch command '{agent}'")
+    for path, owner in owners.items():
+        if accounts.private(owner) and agent.split(" ")[1:2] != [owner]:
+            raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
+    return command
+
+
 def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     """A new task: its text waits in the hub for the agent that starts in the new session."""
     accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
@@ -559,21 +574,19 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     for path in folders:
         if Path(path) not in known:
             raise HubError(f"{path} is not in the project folders of config.json")
-    command = accounts.launch.get(body["launch"])
-    if not command or "*" in command:
-        raise HubError(f"config.json has no launch command '{body['launch']}'")
+    owners = {path: accounts.owner(path, []) for path in folders}
+    command = launch_command(accounts, body["launch"], owners)
     kind, account, *router = body["launch"].split(" ", 2)
-    for path in folders:
-        owner = accounts.owner(path, [])
-        if accounts.private(owner) and account != owner:
-            raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
+    team = TEAM if body.get("team") else ""
+    if team and (workers := body.get("workers")):
+        team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
     session = open_session(command, text.splitlines()[0], folder, "", name)
     reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
-    more += [TEAM] if body.get("team") else []
-    space = accounts.owner(folder, []) or account
+    more += [team] if team else []
+    space = owners[folder] or account
     goal = str(body.get("goal") or "")
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:

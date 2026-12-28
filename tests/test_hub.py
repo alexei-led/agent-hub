@@ -840,7 +840,9 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # work is private
     assert hub("POST", "/api/begin", {**order, "project": str(tmp_path)})[0] == 409
     assert hub("POST", "/api/begin", {**order, "also": ["/etc"]})[0] == 409
-    team = {"also": [str(tmp_path / "code/api")], "team": True, "workspace": "Billing"}
+    team = {"also": [str(tmp_path / "code/api")], "team": True, "workspace": "Billing", "workers": "pi work"}
+    for workers in ("claude personal", "pi work *", "pi home"):  # the same limits as for the lead
+        assert hub("POST", "/api/begin", {**order, **team, "workers": workers})[0] == 409
     assert json.loads(hub("POST", "/api/begin", {**order, **team})[1]) == {"task": 2}
     assert {"--workspace-name=Billing", "--create-workspace"} <= set(opened[-1])
 
@@ -849,6 +851,7 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     message = store.claim("conv-30", 40)
     assert "It fails on Mondays" in message and "agent-hub history 2" in message and "Billing" not in message
     assert str(tmp_path / "code/api") in message and "--parent" in message
+    assert "pi work" in message and "`pi-work`" in message
     assert store.current("conv-30")["goal"] == "It fails on Mondays"
     assert store.current("conv-30")["title"] == "Fix billing"
 

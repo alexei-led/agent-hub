@@ -31,7 +31,8 @@ agent-hub finish 'Merged: https://github.com/o/r/pull/34' --good
   shows the user what is left. Use `--bad` if the task failed.
 
 In a team, start each worker as a companion of your session, so that the page counts it with your task:
-`agtermctl session new --parent "$AGTERM_SESSION_ID" …`. A worker opens its own task only if it owns a separate result that the user follows. The page
+`agtermctl session new --parent "$AGTERM_SESSION_ID" …`. If the task names an agent for the workers, use its launch
+command. A worker opens its own task only if it owns a separate result that the user follows. The page
 groups the tasks of one agterm workspace.
 
 ## End every turn with a reason

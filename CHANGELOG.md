@@ -7,7 +7,9 @@
 - The fields of a task are not locked any more after a short loss of the connection.
 - On a phone, the window for a new task uses the full screen, also in landscape, and fits above the keyboard. "Start" stays on the screen while you write, and all buttons are large enough to touch.
 - In the window for a new task, `Esc` in a list closes only the list, and a list of repositories stays at its position after a selection.
+- A team starts in the agterm workspace of its repository, not in a new one.
 - While you write a new task, the page shows similar tasks below the text.
+- For a team, the new field "Workers" selects the agent of the workers. Without it, the lead decides.
 
 ## 0.4.1 (2026-12-28)
 
