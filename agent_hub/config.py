@@ -108,6 +108,47 @@ def unsaved(project: str) -> int | None:
     return len(git(project, "status", "--porcelain").splitlines())
 
 
+def left(checkout: str, folder: str, branch: str, merged: bool) -> list[tuple[str, bool]]:
+    """What an agent left in git: a text for the user, and if this is in order. It only reads.
+
+    merged: the pull requests are merged. After a squash, git alone does not see that.
+    """
+    side = folder != checkout
+    name = "/".join(Path(folder).parts[-2:]) if side else Path(folder).name
+    changed = unsaved(folder) if Path(folder).is_dir() else None
+    main = git(checkout, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or next(
+        (name for name in ("main", "master") if git(checkout, "rev-parse", "--verify", "--quiet", name)), ""
+    )
+    facts: list[tuple[str, bool]] = []
+    if changed is not None:
+        files = (
+            f"{changed} file{'' if changed == 1 else 's'} not committed"
+            if changed
+            else "No uncommitted files"
+        )
+        facts.append((f"{files} in {name}", not changed))
+    elif side:
+        facts.append((f"Worktree {name} is removed", True))
+    if not branch or branch == main.split("/", 1)[-1]:
+        return facts
+    if not git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"):
+        return [*facts, (f"Branch {branch} is removed", True)]
+    new = git(
+        checkout,
+        "rev-list",
+        "--count",
+        f"refs/heads/{branch}",
+        "--not",
+        "--remotes",
+        *([main] if main else []),
+    )
+    if merged or git(checkout, "rev-list", "--count", f"{main}..refs/heads/{branch}") == "0":
+        return [*facts, (f"Branch {branch} is merged, but not removed", False)]
+    if int(new or 0):
+        return [*facts, (f"{new} commit{'' if new == '1' else 's'} of {branch} not pushed", False)]
+    return [*facts, (f"Branch {branch} is pushed", True)]
+
+
 def load() -> Config:
     path = Path(os.environ.get("AGENT_HUB_CONFIG") or Path.home() / ".config/agent-hub/config.json")
     try:

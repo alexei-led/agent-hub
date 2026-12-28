@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -49,6 +51,8 @@ WHY = {
     "review": "The agent opened a review",
 }
 REPOSITORY = re.compile(r"github\.com/[^/]+/([^/#?]+)")
+PULL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
+PULL_AGE, LEFT_AGE = 600, 30
 
 
 def notify(title: str, text: str) -> None:
@@ -65,6 +69,9 @@ class View:
         self.cached: dict[tuple[str, str], tuple[float, Any]] = {}
         self.marked = ""
         self.told: set[tuple[Any, ...]] | None = None
+        self.pulls: dict[str, tuple[float, str]] = {}  # when GitHub was asked, and what it said
+        self.left: dict[int, tuple[float, list[tuple[str, bool]]]] = {}  # the same for git
+        self.ending: dict[int, sqlite3.Row] = {}  # tasks that show what is left in git
 
     def state(self) -> dict[str, Any]:
         with self.lock:
@@ -74,8 +81,7 @@ class View:
             except HubError as error:
                 accounts, trouble = config.Config(), str(error)
             tasks = [self._task(row, sessions, accounts, trouble) for row in self.store.tasks(time.time())]
-            unread = [row for row in self.store.ended() if not row["seen"]]
-            tasks += [self._task(row, sessions, accounts, trouble) for row in unread]
+            tasks += [self._task(row, sessions, accounts, trouble) for row in self.store.results()]
             taken = {task["session"] for task in tasks}
             others = [
                 self._other(node, accounts)
@@ -97,17 +103,75 @@ class View:
             }
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
-        """The search in all tasks, one task, or the finished ones."""
+        """One task with all that was said, or a row for each task that the search finds."""
         with self.lock:
+            if not task:
+                return [
+                    self._row(row, self.store.changes(row["id"])[-1]["at"]) for row in self.store.find(text)
+                ]
             sessions, trouble = self._sessions()
-            rows = (
-                [self.store.task(int(task))]
-                if task
-                else self.store.find(text)
-                if text
-                else self.store.ended()
-            )
-            return [self._task(row, sessions, config.load(), trouble) for row in rows]
+            return [self._task(self.store.task(int(task)), sessions, config.load(), trouble)]
+
+    def done(self, limit: str = "50", space: str = "", project: str = "", failed: str = "") -> dict[str, Any]:
+        with self.lock:
+            rows, total, projects = self.store.archive(int(limit), space, project, bool(failed))
+        return {"tasks": [self._row(row, row["at"]) for row in rows], "total": total, "projects": projects}
+
+    @staticmethod
+    def _row(row: sqlite3.Row, since: float) -> dict[str, Any]:
+        keep = ("id", "title", "note", "state", "space", "kind", "account", "router", "found")
+        short = {key: row[key] for key in keep if key in row.keys()}  # noqa: SIM118
+        return {**short, "needs": "", "repos": [Path(row["checkout"]).name], "since": since}
+
+    def follow_pulls(self) -> None:
+        """GitHub knows if a task is merged. Without gh, or for a repository that it cannot read, there is no hint."""
+        while shutil.which("gh"):
+            with self.lock:
+                rows = [*self.store.tasks(time.time()), *self.store.results()]
+            for link in dict.fromkeys(link for row in rows for link in PULL.findall(row["refs"])):
+                asked, state = self.pulls.get(link, (0, ""))
+                if state != "MERGED" and time.time() - asked > PULL_AGE:
+                    self.pulls[link] = (time.time(), pull_state(link))
+            time.sleep(20)
+
+    def _merged(self, row: sqlite3.Row) -> list[str]:
+        """The pull requests of a task, if all of them are merged."""
+        links = PULL.findall(row["refs"])
+        return links if all(self.pulls.get(link, (0, ""))[1] == "MERGED" for link in links) else []
+
+    def _finished(self, row: sqlite3.Row, needs: str, opened: bool) -> list[str]:
+        """Why an open task looks finished. Only the agent or the user ends it: a wrong guess would hide work."""
+        plan, merged = json.loads(row["plan"]), self._merged(row)
+        planned = bool(plan) and row["step"] > len(plan)
+        if (
+            row["state"] in ENDED
+            or needs not in ("", "closed", "silent")
+            or (opened and row["busy"])
+            or not ((merged and (planned or not plan)) or (planned and not opened))
+            or self.store.still_open(row["id"])
+        ):
+            return []
+        steps = [f"All {len(plan)} steps of the plan are done"] if len(plan) > 1 else []
+        return [f"{link} is merged" for link in merged] + steps
+
+    def follow_git(self) -> None:
+        """Some git commands for each task are too slow for a request."""
+        while True:
+            for number, row in list(self.ending.items()):
+                if time.time() - self.left.get(number, (0, []))[0] > LEFT_AGE:
+                    with self.lock:
+                        places = self.store.places(number)
+                    self.left[number] = (time.time(), self._left(row, [tuple(place) for place in places]))
+            time.sleep(2)
+
+    def _left(self, row: sqlite3.Row, places: list[tuple[str, str, str]]) -> list[tuple[str, bool]]:
+        merged = bool(self._merged(row))
+        facts = [
+            fact
+            for checkout, folder, branch in places or [(row["checkout"], row["project"], "")]
+            for fact in config.left(checkout, folder, branch, merged)
+        ]
+        return list(dict.fromkeys(facts))
 
     def watch(self) -> None:
         """Autopilot, notifications and the mark on the hub's own session work while the page is closed."""
@@ -171,6 +235,11 @@ class View:
             needs = (
                 "review" if review else "closed" if not node and not trouble else "terminal" if asks else ""
             )
+        finished = self._finished(row, needs, bool(node))
+        if finished or needs in ("result", "closed", "silent"):
+            self.ending[row["id"]] = row
+        else:
+            self.ending.pop(row["id"], None)
         stopped = node and needs == "terminal"
         text, dialog = self._keep("screen", row["session"], self._screen) if stopped else ("", "")
         messages = [dict(message) for message in self.store.messages(row["id"])]
@@ -206,7 +275,8 @@ class View:
             "changes": [dict(change) for change in changes],
             "helpers": sum(other.get("parent") == row["session"] for other in sessions.values()),
             "pick": self.store.pick(row),
-            "unsaved": self._keep("unsaved", row["project"], config.unsaved) if needs else None,
+            "finished": finished,
+            "left": self.left.get(row["id"], (0, None))[1],  # None: not known yet
             "open": bool(node),
             # Without the hooks, or after /clear, nothing in that pane can take a message.
             "reachable": bool(node and lives and lives.conversation == row["conversation"]),
@@ -252,6 +322,20 @@ class View:
             value = make(key)
             self.cached[kind, key] = (time.time(), value)
         return value
+
+
+def pull_state(link: str) -> str:
+    try:
+        asked = subprocess.run(
+            ["gh", "pr", "view", link, "--json", "state", "--jq", ".state"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return asked.stdout.strip()
 
 
 def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
@@ -374,10 +458,12 @@ def close(store: Store, task: sqlite3.Row) -> None:
     sessions = term.sessions()
     node = sessions.get(task["session"])
     if node:
-        if node.get("status") == "active":
-            raise HubError("the agent still works, close the task when its turn ends")
-        if any(other.get("parent") == task["session"] for other in sessions.values()):
-            raise HubError("this session has companions, close it in agterm")
+        if any(task["session"] == other["session"] for other in store.tasks(time.time())):
+            return store.read(task["id"])  # the agent has a new task in this session
+        # agterm closes the companions with their lead.
+        team = [node, *(other for other in sessions.values() if other.get("parent") == task["session"])]
+        if any(member.get("status") == "active" for member in team):
+            raise HubError("an agent of this task still works, close the task when its turn ends")
         term.ctl("session", "close", "--undoable", "--target", task["session"])
     store.read(task["id"])
 
@@ -414,7 +500,9 @@ def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
     elif name == "autopilot":
         store.autopilot(int(body["task"]), bool(body["on"]))
     elif name == "dismiss":
-        store.dismiss(int(body["task"]))
+        store.dismiss(int(body["task"]), bool(body.get("done")))
+    elif name == "unfinished":
+        store.unfinished(int(body["task"]))
     elif name == "continue":
         proceed(store, store.task(int(body["task"])))
     elif name == "close":
@@ -476,20 +564,17 @@ def server(store: Store, port: int = PORT) -> Hub:
                     value: Any = {"agent-hub": version}
                 elif address.path == "/api/state":
                     value = view.state()
-                elif address.path == "/api/tasks":
-                    value = view.listed(
-                        **{
-                            key: values[0]
-                            for key, values in parse_qs(address.query).items()
-                            if key in ("text", "task")
-                        }
-                    )
+                elif address.path in ("/api/tasks", "/api/done"):
+                    query = {key: values[0] for key, values in parse_qs(address.query).items()}
+                    value = (view.done if address.path == "/api/done" else view.listed)(**query)
                 elif address.path == "/api/start":
                     value = where(config.load())
                 else:
                     return self._json(404, {"error": "no such page"})
             except HubError as error:
                 return self._json(409, {"error": str(error)})
+            except (TypeError, ValueError) as error:
+                return self._json(400, {"error": f"bad request: {error}"})
             body = json.dumps(value).encode()
             tag = f'"{hashlib.sha1(body).hexdigest()}"'
             if self.headers.get("If-None-Match") == tag:

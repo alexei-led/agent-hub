@@ -215,6 +215,8 @@ def run(args: argparse.Namespace) -> int:
         print(f"agent-hub on http://127.0.0.1:{args.port}/")
         hub = server(store, args.port)
         threading.Thread(target=hub.view.watch, daemon=True).start()
+        threading.Thread(target=hub.view.follow_pulls, daemon=True).start()
+        threading.Thread(target=hub.view.follow_git, daemon=True).start()
         threading.Thread(target=follow_updates, args=(hub, args.port), daemon=True).start()
         hub.serve_forever()
     if args.command == "peers":
@@ -270,6 +272,11 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "finish":
         store.finish(agent, args.result, args.good)
         print("handed in")
+    # The result shows what is left in git at these places.
+    folder = config.git(os.getcwd(), "rev-parse", "--show-toplevel")
+    if folder:
+        branch = config.git(folder, "branch", "--show-current")
+        store.works_in(agent.conversation, config.checkout(folder), folder, branch)
     return 0
 
 

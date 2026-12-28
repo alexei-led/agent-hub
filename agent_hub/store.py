@@ -59,6 +59,9 @@ create table if not exists message(
   author text not null, kind text not null, text text not null,
   decisions text not null default '[]', guarded integer not null default 0, question integer, delivered real);
 create table if not exists change(task integer not null references task(id), at real not null, state text not null);
+create table if not exists place(
+  task integer not null references task(id), checkout text not null, folder text not null, branch text not null,
+  primary key(task, folder, branch));
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
 create index if not exists task_conversation on task(conversation, id);
@@ -512,11 +515,37 @@ class Store:
                 f"Continue this task. Run agent-hub resume {task_id} first and read what was said.",
             )
 
-    def dismiss(self, task_id: int) -> None:
+    def dismiss(self, task_id: int, done: bool = False) -> None:
+        """The user ends the task without the agent. A task that is done stays as a result to read."""
+        text = "You marked this task as done." if done else "You dropped this task."
         with self.write():
             self.task(task_id)
-            self._set(task_id, state="failed", question=None, seen=1)
-            self._say(task_id, "user", "dismissed", "Closed in the hub", delivered=time.time())
+            state = "done" if done else "failed"
+            self._set(task_id, state=state, question=None, note=text, seen=int(not done))
+            self._say(task_id, "user", "dismissed", text, delivered=time.time())
+
+    def unfinished(self, task_id: int) -> None:
+        """The task is not finished, although it looks like it."""
+        with self.write():
+            self._say(task_id, "hub", "unfinished", "You said that this is not finished.")
+
+    def still_open(self, task_id: int) -> bool:
+        """The agent reported nothing after unfinished()."""
+        last = self.db.execute(
+            "select kind from message where task=? and (author='agent' or kind='unfinished')"
+            " order by id desc limit 1",
+            (task_id,),
+        ).fetchone()
+        return bool(last and last["kind"] == "unfinished")
+
+    def works_in(self, conversation: str, checkout: str, folder: str, branch: str) -> None:
+        with self.write():
+            task = self.current(conversation)
+            if task:
+                self.db.execute(
+                    "insert or ignore into place(task,checkout,folder,branch) values(?,?,?,?)",
+                    (task["id"], checkout, folder, branch),
+                )
 
     # Reading
 
@@ -541,10 +570,30 @@ class Store:
     def changes(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute("select at, state from change where task=? order by at", (task_id,)).fetchall()
 
-    def ended(self) -> list[sqlite3.Row]:
+    def places(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute(
-            "select * from task where state in ('done','failed') order by updated desc limit 50"
+            "select checkout, folder, branch from place where task=? order by rowid", (task_id,)
         ).fetchall()
+
+    def results(self) -> list[sqlite3.Row]:
+        """The finished tasks that the user did not read."""
+        return self.db.execute(
+            "select * from task where state in ('done','failed') and not seen order by updated"
+        ).fetchall()
+
+    def archive(
+        self, limit: int, space: str = "", project: str = "", failed: bool = False
+    ) -> tuple[list[sqlite3.Row], int, list[str]]:
+        """The newest finished tasks, how many there are, and the projects of all of them."""
+        ended = "from task where state in ('done','failed') and seen and (?1='' or space in (?1,''))"
+        some = f"{ended} and (?2='' or checkout=?2) and (not ?3 or state='failed')"
+        rows = self.db.execute(
+            f"select *, (select max(at) from change where change.task=task.id) at {some} order by at desc limit ?4",
+            (space, project, failed, limit),
+        ).fetchall()
+        total = self.db.execute(f"select count(*) {some}", (space, project, failed)).fetchone()[0]
+        projects = self.db.execute(f"select distinct checkout {ended}", (space,)).fetchall()
+        return rows, total, [row[0] for row in projects]
 
     def find(self, text: str) -> list[sqlite3.Row]:
         """Tasks with all the words, in any order and form. 'found' is the place, with marks around the words."""

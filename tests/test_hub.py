@@ -529,6 +529,104 @@ def test_a_task_that_asks_in_the_terminal_gets_its_answer_from_the_page(hub, sto
     assert other["dialog"] and "touch a.txt" in other["text"]
 
 
+def test_results_wait_for_the_user_and_then_go_to_done(hub, store, agterm, monkeypatch):
+    closed: list[str] = []
+    monkeypatch.setattr(term, "ctl", lambda *args: closed.append(args[-1]) or "")
+    for n in range(60):
+        agent = Agent("claude", f"T{n}", f"Q{n}", f"c{n}")
+        store.register(agent)
+        store.start(agent, f"Task {n}", "/code/shop" if n % 2 else "/code/docs", [])
+        store.finish(agent, "Merged", good=n % 10 > 0)
+
+    def done(**query):
+        text = "&".join(f"{key}={value}" for key, value in query.items())
+        found = json.loads(hub("GET", f"/api/done?{text}")[1])
+        return [task["title"] for task in found["tasks"]], found["total"], found["projects"]
+
+    assert len(json.loads(hub("GET", "/api/state")[1])["now"]) == 60  # none is lost behind a limit
+    assert done() == ([], 0, [])
+    agterm["T5"] = node("T5", "completed")
+    agterm["T6"] = {**node("T6", "active"), "parent": "T5"}
+    assert hub("POST", "/api/close", {"task": 6})[0] == 409  # a companion works
+    agterm["T6"]["status"] = "completed"
+    agterm["T1"] = node("T1", "completed")
+    store.start(Agent("claude", "T1", "Q1", "c1"), "The next task in the same session", "/code/shop", [])
+    for number in (6, 1, 2, 3):
+        assert hub("POST", "/api/close", {"task": number})[0] == 200
+    assert closed == ["T5"]
+    titles, total, projects = done(limit=2)
+    assert (len(titles), total, sorted(projects)) == (2, 4, ["/code/docs", "/code/shop"])
+    assert set(done(project="/code/shop")[0]) == {"Task 1", "Task 5"}
+    assert done(failed=1)[0] == ["Task 0"]
+    assert hub("GET", "/api/done?limit=x")[0] == 400
+
+
+@pytest.mark.parametrize(
+    "steps, step, pull, opened, busy, looks",
+    [
+        (2, 3, "MERGED", True, False, True),
+        (0, 0, "MERGED", True, False, True),
+        (2, 3, "OPEN", True, False, False),
+        (2, 2, "MERGED", True, False, False),
+        (2, 3, "MERGED", True, True, False),
+        (2, 3, "OPEN", False, True, True),
+        (0, 0, "", False, False, False),
+    ],
+    ids=["merged", "no-plan", "open-pull", "open-step", "works", "closed-session", "closed-without-plan"],
+)
+def test_the_hub_says_that_a_task_looks_finished(store, task, agterm, steps, step, pull, opened, busy, looks):
+    link = "https://github.com/me/app/pull/7"
+    if pull:
+        store.stage(LEAD, "finalizing", "", [link])
+    if steps:
+        store.plan(LEAD, step, ["fix", "merge"])
+    store.wait(LEAD, "the deployment")
+    if not busy:
+        store.listen("conv-1", 10)
+    agterm["S1"]["status"] = "completed"
+    if not opened:
+        del agterm["S1"]
+    view = View(store)
+    view.pulls = {link: (0, pull)}
+    assert bool(view.state()["now"][0]["finished"]) is looks
+    if looks:
+        store.unfinished(task)
+        assert not view.state()["now"][0]["finished"]
+        store.wait(LEAD, "a review")
+        assert view.state()["now"][0]["finished"]
+        store.dismiss(task, done=True)
+        assert view.state()["now"][0]["needs"] == "result"
+
+
+def test_the_result_shows_what_is_left_in_git(tmp_path):
+    main, side = tmp_path / "shop", tmp_path / "shop.worktrees/fix"
+
+    def git(*args, folder=main):
+        who = ("-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", "-C", folder, *who, *args], check=True, capture_output=True)
+
+    main.mkdir()
+    git("init", "-b", "main")
+    git("commit", "--allow-empty", "-m", "first")
+    git("worktree", "add", "-b", "fix", str(side))
+    (side / "a").write_text("a")
+
+    def left(merged=False):
+        return config.left(str(main), str(side), "fix", merged)
+
+    assert ("1 file not committed in shop.worktrees/fix", False) in left()
+    git("add", ".", folder=side)
+    git("commit", "-m", "second", folder=side)
+    assert left() == [
+        ("No uncommitted files in shop.worktrees/fix", True),
+        ("1 commit of fix not pushed", False),
+    ]
+    assert left(merged=True)[1] == ("Branch fix is merged, but not removed", False)
+    git("worktree", "remove", str(side))
+    git("branch", "-D", "fix")
+    assert left() == [("Worktree shop.worktrees/fix is removed", True), ("Branch fix is removed", True)]
+
+
 def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
     sent = []
     monkeypatch.setattr(term, "ctl", lambda *args, **_: sent.append(args[:3]))
@@ -692,7 +790,8 @@ def test_an_update_with_homebrew_keeps_the_installation(tmp_path):
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     command = [sys.executable, opt / "libexec/bin/agent-hub", "serve", "--port", str(port)]
-    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": ""}
+    # Without agtermctl and gh the server reads nothing of the user.
+    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": "", "AGTERMCTL": "/usr/bin/false"}
     running = subprocess.Popen(
         command, env={**env, **home}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
