@@ -101,7 +101,10 @@ sequenceDiagram
   agterm->>Agent: Starts
   Note over Agent: The hook gives task 12<br/>to the first agent in this session
   Server-->>Agent: Your text, or "read task 12"
+  Agent->>agterm: agent-hub name: a short name for the session
 ```
+
+The server opens the session with a name from simple rules, because a new agent needs time to start. The name is only in agterm, not in the database: a continued task gets a new name. No session of a task gets the name `agent-hub`, because `agent-hub open` finds the hub by that name.
 
 For a team, the text of the lead has the rules for its workers and, if you selected an agent for them, its launch command. The server examines this agent as it examines the lead: it must be in `config.json`, and a private repository takes only agents of its account.
 
@@ -231,6 +234,6 @@ The store writes its events after the commit, so a change that was rolled back i
 - The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port. `agent-hub phone --allow` lets the SSH server forward only to the ports of this Mac.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
-- The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
+- The hub types only what you wrote, the question that you answered, the number of the task, and fixed requests to the agent. It does not type the text of other tasks.
 - The log and the reports have no text. A kept screen has the text of a terminal; the hub keeps none for a `private` account.
 - `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

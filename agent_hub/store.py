@@ -35,6 +35,10 @@ NUDGE = (
     "- agent-hub wait 'for what': a check, a review or another task must finish first\n"
     "- agent-hub finish 'result' --good (or --bad): the work is over"
 )
+NAME_IT = (
+    "give this session a short English name that tells the user what the task is: agent-hub name 'sign-in retry' "
+    "(2 to 4 words)."
+)
 MOVE = (
     "[agent-hub] Automatic check, not the user. Your last words ask the user something, but only in the terminal: "
     "task {id} says that it waits for something else, and its page has no answers to select. If the user must "
@@ -475,12 +479,13 @@ class Store:
                 ).fetchone()
                 return (
                     f"{FROM_USER} started task {task['id']}, and you lead it. Report with the "
-                    f"agent-hub commands (agent-hub skill).\n\n{row['text']}"
+                    f"agent-hub commands (agent-hub skill). First {NAME_IT}\n\n{row['text']}"
                     # Other agents wrote those tasks, so their text must not count as the user's.
                     + (f"\n\nThe hub found similar tasks: agent-hub history {task['id']}" if earlier else "")
                 )
             if not row["question"]:
-                return f"{FROM_USER} wrote about task {task['id']}: {row['text']}"
+                more = f" Then {NAME_IT}" if row["kind"] == "resumed" else ""
+                return f"{FROM_USER} wrote about task {task['id']}: {row['text']}{more}"
             asked = self.message(row["question"])["text"]
             who = (
                 "[agent-hub] Autopilot, which the user turned on for this task, took your recommendation"

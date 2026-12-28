@@ -10,8 +10,10 @@ import select
 import shlex
 import shutil
 import sqlite3
+import string
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Hashable
@@ -58,6 +60,13 @@ TEAM = (
 WORKERS = (
     " The user selected the agent of the workers: {agent}. Start each worker with its launch command, `{command}`. "
     "It can be a function of an interactive zsh: /bin/zsh -lic."
+)
+# Two words of this length always fit in the name of a session.
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,14}")
+COMMON = re.compile(
+    "an|the|and|or|but|of|to|in|on|at|for|from|with|by|as|is|are|was|be|its?|this|that|these|there|we|you|me|my|our|"
+    "your|us|so|if|when|then|not?|do|does|can|could|should|would|will|must|have|has|please|need|want",
+    re.IGNORECASE,
 )
 WHY = {
     "silent": "The agent stopped and gave no reason",
@@ -497,6 +506,15 @@ def pull_state(link: str) -> str:
     return asked.stdout.strip()
 
 
+def session_name(text: str, repository: str) -> str:
+    """A name until the agent gives a better one. Never agent-hub alone: agent-hub open finds the hub by it."""
+    words = [word.strip(string.punctuation) for word in text.split()]
+    words = [word for word in words if WORD.fullmatch(word) and not COMMON.fullmatch(word)][:3]
+    if len(words) < 2:
+        words = [*(words or [Path(repository).name[:27]]), "task"]
+    return textwrap.shorten(" ".join(words), 32, placeholder="", break_on_hyphens=False)
+
+
 def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
     """workspace is an id. name is a workspace that agterm creates when it does not exist."""
     # Launchers can be functions of an interactive zsh.
@@ -505,7 +523,7 @@ def open_session(command: str, title: str, folder: str, workspace: str, name: st
         "new",
         "--no-select",
         "--name",
-        title[:40],
+        title,
         "--cwd",
         folder,
         *(["--workspace", workspace] if workspace else []),
@@ -581,7 +599,7 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     if team and (workers := body.get("workers")):
         team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
-    session = open_session(command, text.splitlines()[0], folder, "", name)
+    session = open_session(command, session_name(text, folder), folder, "", name)
     reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
@@ -629,7 +647,8 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     if not folder:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
-    session = open_session(command, task["title"], folder, task["workspace"] if known else "")
+    name = session_name(task["title"], task["checkout"])
+    session = open_session(command, name, folder, task["workspace"] if known else "")
     reread()
     store.continued(task["id"], session, command)
 

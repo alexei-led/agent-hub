@@ -20,6 +20,7 @@ from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
 
 NAME = "agent-hub"
+WORDS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*( [A-Za-z0-9][A-Za-z0-9-]*){1,3}")
 URL = f"http://127.0.0.1:{PORT}/"
 
 
@@ -155,6 +156,19 @@ def open_hub() -> None:
     term.ctl("session", "select", "--target", session)
 
 
+def rename(store: Store, agent: Agent, name: str) -> None:
+    """Two words or more, thus never the name of the hub, by which open_hub() finds it."""
+    task = store.current(agent.conversation)
+    if not task:
+        raise HubError("this conversation has no task: only the session of a task gets a name")
+    if not WORDS.fullmatch(name) or len(name) > 32:
+        raise HubError(
+            f"'{name}' is not a good name: give 2 to 4 English words of the letters a to z, digits and hyphens, "
+            f"at most 32 characters (this has {len(name)}), for example 'sign-in retry'"
+        )
+    term.ctl("session", "rename", name, "--target", task["session"])
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog=NAME, description="A task inbox over the agents in agterm.")
     root.add_argument("--version", action="version", version=__version__)
@@ -193,6 +207,8 @@ def parser() -> argparse.ArgumentParser:
     outcome = finish.add_mutually_exclusive_group(required=True)
     outcome.add_argument("--good", action="store_true")
     outcome.add_argument("--bad", action="store_true")
+    name = add("name", "Name the agterm session of the task, so that the user finds it.")
+    name.add_argument("name", help="2 to 4 English words, at most 32 characters: 'sign-in retry'")
     resume = add("resume", "Continue an earlier task in this conversation.")
     resume.add_argument("task", type=int)
     history = add("history", "Print a task, or find tasks by text.")
@@ -287,6 +303,8 @@ def run(args: argparse.Namespace) -> int:
         store.stage(agent, args.stage, args.note, args.ref)
     elif args.command == "plan":
         store.plan(agent, args.step, args.steps)
+    elif args.command == "name":
+        rename(store, agent, args.name)
     elif args.command == "need":
         if args.brief:
             try:

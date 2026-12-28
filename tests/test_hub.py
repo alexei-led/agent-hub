@@ -17,7 +17,7 @@ import pytest
 from agent_hub import __version__, brief, cli, config, doctor, hooks, log, phone, term, trace
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
-from agent_hub.server import Hub, View, server
+from agent_hub.server import Hub, View, server, session_name
 from agent_hub.store import Agent, HubError, Store
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -218,6 +218,44 @@ def test_a_draft_finds_similar_tasks(hub, store, text, project, found):
     rows = json.loads(hub("GET", f"/api/similar?{urlencode({'text': text, 'project': project})}")[1])
     assert [row["id"] for row in rows] == found
     assert all({"title", "state", "since", "repos"} <= set(row) for row in rows)
+
+
+@pytest.mark.parametrize(
+    "text, name",
+    [
+        ("Please fix the sign-in retry, it fails on Mondays", "fix sign-in retry"),
+        ("Почини вход: он падает", "shop task"),
+        ("Проверь billing", "billing task"),
+        ("agent-hub", "agent-hub task"),
+        ("https://github.com/o/r/issues/1 and src/a.py", "shop task"),
+        ("Synchronization authentication documentation", "Synchronization authentication"),
+    ],
+    ids=["english", "russian", "one-word", "name-of-the-hub", "links", "long"],
+)
+def test_a_new_session_has_a_short_name(text, name):
+    assert session_name(text, "/w/shop") == name
+
+
+@pytest.mark.parametrize(
+    "name, good",
+    [
+        ("sign-in retry", True),
+        ("agent-hub", False),
+        ("one two three four five", False),
+        ("вход retry", False),
+        ("--target other", False),
+        ("internationalization documentation", False),
+    ],
+    ids=["good", "name-of-the-hub", "five-words", "not-ascii", "option", "too-long"],
+)
+def test_the_agent_names_the_session_of_its_task(store, task, monkeypatch, capsys, name, good):
+    hook_env(monkeypatch)
+    calls = []
+    monkeypatch.setattr(term, "ctl", lambda *args: calls.append(args) or "")
+    monkeypatch.setattr(sys, "argv", ["agent-hub", "name", "--", name])
+    assert cli.main() == (0 if good else 1)
+    assert calls == ([("session", "rename", name, "--target", "S1")] if good else [])
+    assert good or "2 to 4 English words" in capsys.readouterr().err
 
 
 def test_a_silent_stop_is_asked_about_once_and_then_shown_to_the_user(store, task):
@@ -817,10 +855,12 @@ def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts
     assert len(calls) == 1
     assert calls[0][calls[0].index("--cwd") + 1] == str(tmp_path)
     assert calls[0][-1] == "/bin/zsh -lic claude-gpt"
+    assert "Fix billing" in calls[0]
 
     store.register(Agent("claude", "S20", "P20", "conv-20", "work", "gpt"))
     store.listen("conv-20", 30)
-    assert f"agent-hub resume {task}" in store.claim("conv-20", 30)
+    message = store.claim("conv-20", 30)
+    assert f"agent-hub resume {task}" in message and "agent-hub name" in message
     assert "CI is green." in cli.show(store.task(task), store, True)  # why it was asked, not only what
     store.listen("conv-20", 31)
     assert store.claim("conv-20", 31) == ""
@@ -851,7 +891,7 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     message = store.claim("conv-30", 40)
     assert "It fails on Mondays" in message and "agent-hub history 2" in message and "Billing" not in message
     assert str(tmp_path / "code/api") in message and "--parent" in message
-    assert "pi work" in message and "`pi-work`" in message
+    assert "pi work" in message and "`pi-work`" in message and "agent-hub name" in message
     assert store.current("conv-30")["goal"] == "It fails on Mondays"
     assert store.current("conv-30")["title"] == "Fix billing"
 
