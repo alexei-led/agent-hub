@@ -120,11 +120,11 @@ def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
 @pytest.mark.parametrize(
     "options, on, only_user, seconds, taken",
     [
-        (["No", "Yes (Recommended) :: Squash"], True, False, 0, "Yes"),
-        (["No", "Yes (Recommended)"], True, False, 60, None),
-        (["No", "Yes (Recommended)"], False, False, 0, None),
-        (["No", "Yes (Recommended)"], True, True, 0, None),
-        (["No", "Yes"], True, False, 0, None),
+        (["No", "Yes (Recommended) :: Squash"], True, "", 0, "Yes"),
+        (["No", "Yes (Recommended)"], True, "", 60, None),
+        (["No", "Yes (Recommended)"], False, "", 0, None),
+        (["No", "Yes (Recommended)"], True, "release", 0, None),
+        (["No", "Yes"], True, "", 0, None),
     ],
     ids=["takes", "time-left", "off", "only-user", "no-recommendation"],
 )
@@ -199,6 +199,23 @@ def test_a_silent_stop_is_asked_about_once_and_then_shown_to_the_user(store, tas
     assert store.stopped("conv-1", "tests pass") is None
     assert store.task(task)["state"] == "quiet"
     assert store.messages(task)[-1]["text"] == "tests pass"
+
+
+@pytest.mark.parametrize(
+    "words, moved",
+    [
+        ("CI is green.\n\n**May I merge PR 3?**", True),
+        ("① ✅ Built → ② ❓ Merge\n\nWaiting for your word.", True),
+        ("Why did it fail? The token expired.\n① ✅ Fixed → ② ⏳ CI → ③ ❓ Merge", False),
+    ],
+    ids=["question", "status-line", "no-question"],
+)
+def test_a_question_in_the_terminal_moves_to_the_page(store, task, words, moved):
+    assert "agent-hub wait" in store.stopped("conv-1", words, term.asks(words))
+    store.wait(LEAD, "CI")
+    assert bool(store.stopped("conv-1", words, term.asks(words))) is moved
+    assert store.stopped("conv-1", words, term.asks(words)) is None  # asked once, then the task just waits
+    assert store.task(task)["state"] == "waiting"
 
 
 # Claude Code with only its input: a backslash before Enter makes a new line.
@@ -297,6 +314,28 @@ def test_a_question_left_on_the_screen_is_found(screen, waits):
     assert bool(found) is waits
     if waits:
         assert "?" in found
+
+
+PERMISSION = """
+❯ Make an empty file
+
+⏺ Bash(touch a.txt)
+  ⎿  Waiting…
+
+────────────────
+ Bash command
+
+ touch a.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+"""
+
+
+def test_a_dialog_that_covers_the_input_is_found():
+    assert term.dialog(PERMISSION) == "Bash command\ntouch a.txt\nDo you want to proceed?"
+    assert term.dialog(STATUS_LINE.format(mark="❓", typed="")) == ""
 
 
 @pytest.fixture
@@ -475,10 +514,19 @@ def test_the_user_can_answer_a_session_without_a_task(hub, agterm, monkeypatch):
     assert typed == [("S7", "P7", "Yes, delete them")]
 
 
-def test_a_task_that_waits_but_asks_in_the_terminal_needs_the_user(hub, store, task):
+def test_a_task_that_asks_in_the_terminal_gets_its_answer_from_the_page(hub, store, task, monkeypatch):
     store.wait(LEAD, "a confirmation in the terminal")
     shown = json.loads(hub("GET", "/api/state")[1])["now"][0]
-    assert shown["needs"] == "terminal" and "delete the three" in shown["text"]
+    assert (shown["needs"], shown["dialog"]) == ("terminal", False) and "delete the three" in shown["text"]
+    answer = {"task": task, "question": None, "text": "Yes"}
+    assert hub("POST", "/api/answer", {**answer, "seen": "An older question?"})[0] == 409
+    assert hub("POST", "/api/answer", {**answer, "seen": shown["text"]})[0] == 200
+    store.listen("conv-1", 10)
+    assert "Yes" in store.claim("conv-1", 10)
+
+    monkeypatch.setattr(term, "screen", lambda _: PERMISSION)
+    other = View(store).state()["sessions"][0]
+    assert other["dialog"] and "touch a.txt" in other["text"]
 
 
 def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
@@ -591,6 +639,7 @@ def test_open_replaces_the_server_of_the_version_before_an_update(store, agterm,
             now.server_close()
             del agterm[args[-1]]
         elif args[:2] == ("session", "new"):
+            assert {"--workspace-name=agent-hub", "--create-workspace"} <= set(args)
             now = serve(__version__, port)
             agterm["S6"] = {**node("S6", ""), "name": "agent-hub"}
         return "S6\n"

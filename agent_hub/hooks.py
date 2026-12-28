@@ -83,7 +83,7 @@ def claude(store: Store) -> int:
     if name == "Stop":
         words, model = last_turn(event)
         store.used(agent.conversation, model)
-        text = store.stopped(agent.conversation, words)
+        text = store.stopped(agent.conversation, words, term.asks(words))
     if not text:
         text = wait_for_user(store, agent.conversation, sys.stderr.fileno())
         if not text or entered(agent, text):
@@ -111,7 +111,8 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
     elif action == "stop":
         last = json.load(sys.stdin)
         store.used(conversation, str(last.get("model") or ""))
-        nudge = store.stopped(conversation, str(last.get("text") or "").strip()[-1500:])
+        words = str(last.get("text") or "").strip()[-1500:]
+        nudge = store.stopped(conversation, words, term.asks(words))
         if nudge:
             print(json.dumps({"from": "hub", "text": nudge}))
     elif action == "listen":

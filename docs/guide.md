@@ -112,7 +112,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. The list and the question show the time that is left. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. The task goes to the top of the list, and the question shows the time that is left. "Stop, I decide" turns autopilot off. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
@@ -130,7 +130,18 @@ flowchart LR
 
 > Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge, and the agent accepts this as your approval.
 
-Agents mark a question "only for you" if the answer deletes data for good, spends money, publishes a release or sends a message to people. Autopilot can open a pull request and ask for a review. The page then says why autopilot waits. The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
+When autopilot answers, agterm shows a notification. The list shows the answer until the agent reports its next step, and the task shows all answers of autopilot with their time.
+
+An agent can leave a question to you, but it must give one of these reasons. The page shows the reason.
+
+| Reason | Not a reason |
+|---|---|
+| Data is lost for good | A merged branch or a clean worktree |
+| It costs money | |
+| Users get a new version or a deployment | A push, a pull request or a merge |
+| A person gets a message | A request for a review |
+
+The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
 
 ## Commands
 
@@ -138,7 +149,7 @@ The agents use most commands. You use these:
 
 | Command | Result |
 |---|---|
-| `agent-hub open` | Opens the page |
+| `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |
@@ -209,7 +220,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 
 | Symptom | Cause | Correction |
 |---|---|---|
-| Only "Open the terminal", and no field for an answer | The terminal shows a permission prompt, a login or a different dialog | Answer it in the terminal. The hub does not approve permissions. |
+| Only "Open the terminal", and no field for an answer | A permission prompt, a login or a different dialog covers the input of the terminal | Answer it in the terminal. The hub does not approve permissions. |
 | "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
 | The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |

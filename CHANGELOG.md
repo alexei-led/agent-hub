@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-28)
+
+- You answer a question from the terminal in place. "Open the terminal" stays only for a permission prompt, a login or a different dialog, and the page shows its text.
+- If an agent asks you only in the terminal, the hub tells it to ask on the page, with answers to select.
+- Autopilot answers more often: an agent must give a reason if it leaves a question to you. The reasons are a deletion for good, a cost, a release and a message to a person.
+- Autopilot is easy to see: its task goes to the top with a countdown and "Stop, I decide", agterm shows its answer, and the task keeps a list of its answers.
+- The page shows the version of agent-hub that runs.
+- `agent-hub open` starts the hub in its own agterm workspace, `agent-hub`.
+
 ## 0.2.0 (2026-12-28)
 
 - Track a session that already runs: select it in "Sessions without a task" and push "Track this session". The agent opens a task with its goal, plan and open question.
