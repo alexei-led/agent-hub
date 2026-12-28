@@ -18,6 +18,7 @@ The page stays on the task after your answer. You select when to go to the next 
 |---|---|
 | Needs you | The longest wait is first |
 | Name of a workspace | Tasks of one agterm workspace that continue without you |
+| Sessions without a task | Claude Code and Pi sessions that you can [track](#track-a-session-that-already-runs) |
 | Done | The last 50 finished tasks |
 
 In the strip, blue is work, orange is your time, stripes are a wait for someone else.
@@ -49,6 +50,30 @@ flowchart LR
 
 If your text contains the name of a project, the page selects this project. The page remembers the agent that you used last for personal and for work projects.
 
+## Track a session that already runs
+
+You do not have to start an agent again, also when it has worked for days. Select the session in "Sessions without a task" and push "Track this session".
+
+```mermaid
+flowchart LR
+  push[Track this<br/>session]:::core --> type[The hub types a request<br/>in the terminal]:::core
+  type --> agent[The agent opens a task<br/>with goal and plan]:::ext --> ask[Its open question<br/>is on your page]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+- The agent must be idle, and its terminal must have no draft. In a Pi session from before the installation, type `/reload` first.
+- The request starts one turn. In a long session this turn reads the full context again, which has a cost.
+- The request is not an approval. It tells the agent not to merge, push, delete or start new work.
+- Do not track the workers of a team. Their lead reports.
+
+## Notifications
+
+agterm shows a notification when a task starts to wait for you: a question, a result, or a session that stopped or closed. There is one notification for each stop. There is none for questions that autopilot answers, for sessions without a task, or while the hub session is in front of you.
+
+To stop them, use the notification settings of agterm.
+
 ## Find and continue an old task
 
 Write some words in "Find any task", or push `/`. The search reads the title, the goal, all questions with their context, your answers and the result, in open and finished tasks. The sequence and the endings of the words are not important. A number finds the task with this number.
@@ -70,7 +95,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. The list and the question show the time that is left. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
@@ -88,7 +113,7 @@ flowchart LR
 
 > Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge.
 
-Agents mark a question "only for you" if the answer deletes data for good, spends money or publishes something. The hub cannot make sure that an agent does this. Permission prompts always wait for you.
+Agents mark a question "only for you" if the answer deletes data for good, spends money or publishes something. The page then says why autopilot waits. The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
 
 ## Commands
 

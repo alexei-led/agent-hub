@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from agent_hub import __version__, brief, config, term
-from agent_hub.store import ENDED, Agent, HubError, Store
+from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
 OWN = os.environ.get("AGTERM_SESSION_ID", "")
@@ -30,11 +30,24 @@ FILES = {
 }
 TREE_AGE, SCREEN_AGE = 1.5, 15
 HOLD, START = 4, 25
+TRACK = (
+    f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
+    "open here, run agent-hub start with a goal and refs, then agent-hub plan. Put a question that is open for the "
+    "user into agent-hub need, with enough context to decide without this terminal. If you wait for someone else, "
+    "use agent-hub wait. If no work is open here, say so and open no task. This is not an approval: do not merge, "
+    "push, delete or start new work because of it."
+)
+WHY = {
+    "silent": "The agent stopped and gave no reason",
+    "closed": "The session closed before the task was finished",
+    "terminal": "The agent asks something in the terminal",
+    "review": "The agent opened a review",
+}
 REPOSITORY = re.compile(r"github\.com/[^/]+/([^/#?]+)")
 
 
 class View:
-    """What the page shows: the tasks, and the other sessions that wait for the user."""
+    """What the page shows: the tasks, and the other sessions with an agent."""
 
     def __init__(self, store: Store):
         self.store = store
@@ -42,6 +55,7 @@ class View:
         self.tree: tuple[float, dict[str, dict[str, Any]], str] = (0, {}, "")
         self.cached: dict[tuple[str, str], tuple[float, Any]] = {}
         self.marked = ""
+        self.told: set[tuple[Any, ...]] | None = None
 
     def state(self) -> dict[str, Any]:
         with self.lock:
@@ -59,7 +73,11 @@ class View:
                 for key, node in sessions.items()
                 if key not in taken
                 and key != OWN
-                and (node.get("status") == "blocked" or node.get("reviews"))
+                and (
+                    node.get("status") == "blocked"
+                    or node.get("reviews")
+                    or (term.agent(node) and not node.get("parent"))
+                )
             ]
             return {"now": tasks, "sessions": others, "trouble": trouble, "spaces": list(accounts.accounts)}
 
@@ -77,22 +95,37 @@ class View:
             return [self._task(row, sessions, config.load(), trouble) for row in rows]
 
     def watch(self) -> None:
-        """Autopilot, and the mark on the hub's own session: they work while the page is closed."""
+        """Autopilot, notifications and the mark on the hub's own session work while the page is closed."""
         while True:
             time.sleep(TREE_AGE)
             try:
                 with self.lock:
                     self.store.steer()
                     state = self.state()
-                waits = state["sessions"] or [
-                    task for task in state["now"] if task["needs"] and not task["pick"]
-                ]
+                tasks = [task for task in state["now"] if task["needs"] and not task["pick"]]
+                if OWN:
+                    self.tell(tasks)
+                waits = tasks or [other for other in state["sessions"] if other["needs"]]
                 mark = "blocked" if waits else "idle"
                 if OWN and mark != self.marked:
                     term.ctl("session", "status", mark, "--target", OWN)
                     self.marked = mark
             except (HubError, term.TerminalError, sqlite3.Error) as error:
                 print(error, file=sys.stderr)
+
+    def tell(self, tasks: list[dict[str, Any]]) -> None:
+        """One notification when a task starts to wait for the user, but none for those that wait at the start."""
+        waits = {(task["id"], task["needs"], (task["question"] or {}).get("id")): task for task in tasks}
+        known, self.told = self.told, set(waits)
+        for key in waits.keys() - known if known is not None else ():
+            task = waits[key]
+            if task["question"]:
+                text = " / ".join(item["question"] for item in task["question"]["decisions"])
+            elif task["needs"] == "result":
+                text = f"{'Failed' if task['state'] == 'failed' else 'Finished'}: {task['note']}"
+            else:
+                text = WHY[task["needs"]]
+            term.ctl("notify", text.lstrip("-")[:200], f"--title={task['title']}", "--target", OWN)
 
     def _sessions(self) -> tuple[dict[str, dict[str, Any]], str]:
         at, known, _ = self.tree
@@ -161,17 +194,21 @@ class View:
     def _other(self, node: dict[str, Any], accounts: config.Config) -> dict[str, Any]:
         folder, reviews = node.get("cwd") or "", [review["title"] for review in node.get("reviews", [])]
         home = self._keep("checkout", folder, config.checkout) if folder else ""
+        busy = node.get("status") == "active"
+        text = "" if reviews or busy else self._keep("screen", node["id"], self._question)
         return {
             "session": node["id"],
+            "agent": term.agent(node),
+            "busy": busy,
             "title": node["name"],
             "effort": node["workspace"],
             "open": True,
             "repos": [Path(home).name] if home else [],
             "review": reviews[0] if reviews else "",
             "space": self._keep("owner", folder, lambda path: accounts.owner(path, [])) if folder else "",
-            "needs": "review" if reviews else "terminal",
+            "needs": "review" if reviews else "terminal" if text or node.get("status") == "blocked" else "",
             "since": node.get("statusSince") or 0,
-            "text": "" if reviews else self._keep("screen", node["id"], self._question),
+            "text": text,
         }
 
     @staticmethod
@@ -248,6 +285,23 @@ def begin(store: Store, body: dict[str, Any]) -> None:
     store.recall(task, lambda row: not accounts.closed(row, agent))
 
 
+def track(store: Store, session: str) -> None:
+    """Ask the agent of a session without a task to open one. It knows its work, so it writes the task."""
+    node = term.sessions().get(session, {})
+    pane = next((surface["paneID"] for surface in node.get("surfaces", []) if surface["kind"] == "left"), "")
+    kind = term.agent(node)
+    if not kind or not pane:
+        raise HubError("no Claude Code or Pi in this session")
+    if any(task["session"] == session for task in store.tasks(time.time())):
+        raise HubError("this session already has a task")
+    if node.get("status") == "active":
+        raise HubError("the agent works now, try again when its turn ends")
+    if kind == "pi" and not store.agent_in(pane):
+        raise HubError("this Pi does not know the hub yet: type /reload in its terminal")
+    if not term.enter(session, pane, TRACK, tries=5):
+        raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
+
+
 def proceed(store: Store, task: sqlite3.Row) -> None:
     """Continue a task whose session is closed, on the same agent, account and router profile."""
     sessions = term.sessions()
@@ -284,6 +338,8 @@ def act(store: Store, name: str, body: dict[str, Any]) -> None:
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
         begin(store, body)
+    elif name == "track":
+        track(store, str(body["session"]))
     elif name == "answer":
         # A button is one key press away, so its answer can still be undone.
         task, text = store.task(int(body["task"])), body.get("text")

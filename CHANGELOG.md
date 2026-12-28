@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Track a session that already runs: select it in "Sessions without a task" and push "Track this session". The agent opens a task with its goal, plan and open question.
+- A notification when a task starts to wait for you.
+- The page finds a question on the screen of each idle agent, also after a command such as `/reload-plugins`. It does not show a decision that comes later as a question for now.
+- Autopilot shows the seconds until it answers, in the list and at the question. If it leaves a question to you, the page says why.
+
 ## 0.1.2 (2026-12-28)
 
 - Claude Code gets your answer from the page as your input. Before, an agent could refuse it as an approval and ask again in the terminal. Autopilot does not answer as you. A session that waits for you during the update gets one more answer the old way.

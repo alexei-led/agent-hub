@@ -14,7 +14,7 @@ import pytest
 from agent_hub import __version__, brief, cli, config, hooks, term
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
-from agent_hub.server import Hub, server
+from agent_hub.server import Hub, View, server
 from agent_hub.store import Agent, HubError, Store
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -273,6 +273,8 @@ STATUS_LINE = """
         (STATUS_LINE.format(mark="❓", typed=""), True),
         (STATUS_LINE.format(mark="⏳", typed=""), False),
         (STATUS_LINE.format(mark="❓", typed="") + "❯ yes\n⏺ Deleting them.\n", False),
+        (STATUS_LINE.format(mark="❓", typed="") + "❯ /reload-plugins\n  ⎿  Reloaded\n", True),
+        (STATUS_LINE.format(mark="⏳ Review → ④ ❓", typed=""), False),
         ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3m 13s · done 10:30 AM\n───\n❯ \n", True),
         ("⏺ Why did it fail? The token expired.\n\n✻ Crunched for 3s\n───\n❯ \n", False),
         ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3s\n───\n❯ yes\n⏺ Opening it.\n", False),
@@ -281,6 +283,8 @@ STATUS_LINE = """
         "pending-decision",
         "pending-work",
         "answered-since",
+        "command-since",
+        "decision-later",
         "claude-question",
         "question-answered-inline",
         "claude-question-answered-since",
@@ -422,6 +426,57 @@ def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_pa
     (tmp_path / "config.json").write_text("{")
     state = json.loads(hub("GET", "/api/state")[1])
     assert "config.json" in state["trouble"] and state["now"]
+
+
+def runs(agent, status="", **more):
+    pane = {"kind": "left", "paneID": "P7"}
+    return {**node("S7", status), "foreground": ["/bin/" + agent], "surfaces": [pane], **more}
+
+
+@pytest.mark.parametrize(
+    "session, known, free, status",
+    [
+        (runs("claude"), False, True, 200),
+        (runs("claude"), False, False, 409),
+        (runs("claude", "active"), False, True, 409),
+        (runs("pi"), True, True, 200),
+        (runs("pi"), False, True, 409),
+        (runs("zsh"), False, True, 409),
+    ],
+    ids=["claude", "draft", "works", "pi", "pi-before-reload", "no-agent"],
+)
+def test_the_user_can_track_a_session_that_already_runs(
+    hub, store, agterm, monkeypatch, session, known, free, status
+):
+    agterm["S7"] = session
+    monkeypatch.setattr(term, "screen", lambda _: "")
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or free)
+    if known:
+        store.register(Agent("pi", "S7", "P7", "conv-7"))
+    listed = [s for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"]
+    assert [s["needs"] for s in listed] == ([] if session["foreground"] == ["/bin/zsh"] else [""])
+    assert hub("POST", "/api/track", {"session": "S7"})[0] == status
+    assert [args[:2] for args in typed] == ([("S7", "P7")] if status == 200 or not free else [])
+
+
+def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
+    sent = []
+    monkeypatch.setattr(term, "ctl", lambda *args, **_: sent.append(args[:3]))
+    view = View(store)
+
+    def look():
+        view.tell([task for task in view.state()["now"] if task["needs"]])
+
+    agterm["S1"]["status"] = "active"
+    look()
+    ask(store, task, "Merge it?")
+    look()
+    look()
+    assert sent == [("notify", "Merge it?", "--title=Fix sign-in")]
+    ask(store, task, "Delete the branch?")
+    look()
+    assert [args[1] for args in sent] == ["Merge it?", "Delete the branch?"]
 
 
 def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts, monkeypatch, tmp_path):

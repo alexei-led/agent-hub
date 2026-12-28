@@ -48,10 +48,20 @@ const key = (x) => (x.id ? `t${x.id}` : `s${x.session}`);
 const mine = (x, to = space) => !to || !x.space || x.space === to; // an unknown owner shows everywhere: no question stays hidden
 const stops = (t) => t.needs && !t.pick; // autopilot answers the others
 const waits = (to) =>
-  [...state.now.filter(stops), ...state.sessions]
+  [...state.now, ...state.sessions]
+    .filter(stops)
     .filter((x) => mine(x, to))
     .sort((a, b) => a.since - b.since);
 const works = () => state.now.filter((t) => !stops(t) && mine(t));
+// Text that tick() keeps up to date: "Autopilot answers in 7 s".
+const countdown = (x, text) => el("span", { "data-at": x.pick[1], "data-text": text }, text);
+const held = (x) =>
+  x.autopilot && x.question && !x.pick
+    ? x.question.guarded
+      ? "Autopilot leaves this one to you: the agent marked it as a deletion, a cost or a publication."
+      : "Autopilot leaves this one to you: not every decision has a recommendation."
+    : "";
+const loose = () => state.sessions.filter((x) => !x.needs && mine(x)); // agents without a task
 const who = (x) =>
   x.kind
     ? x.kind[0].toUpperCase() +
@@ -64,7 +74,7 @@ const everything = () => [...state.now, ...state.sessions, ...done, ...other];
 const ended = (x) => x.state === "done" || x.state === "failed";
 const listed = () => tab === "done" || find; // results of a search, or finished tasks
 const order = () =>
-  listed() ? done.filter((x) => mine(x)) : [...waits(space), ...groups().flatMap((g) => g[1])];
+  listed() ? done.filter((x) => mine(x)) : [...waits(space), ...groups().flatMap((g) => g[1]), ...loose()];
 
 // Text from agents becomes nodes, never markup.
 function inline(text) {
@@ -189,6 +199,14 @@ const screenQuestion = (x) =>
 // What the user has to decide, in one shape for every reason: question, context and answers.
 function decisions(x) {
   const terminal = [{ text: "Open the terminal", run: () => post("select", { session: x.session }) }],
+    track = x.agent &&
+      !x.busy && {
+        text: "Track this session",
+        why: "The agent opens a task for its work. Then you answer its questions here.",
+        run: async () => {
+          if (await post("track", { session: x.session })) stay("The agent opens a task now.");
+        },
+      },
     last = (x.messages || []).filter((m) => m.kind === "quiet").pop();
   return (
     {
@@ -230,7 +248,14 @@ function decisions(x) {
               .filter((l) => l !== screenQuestion(x) && !l.startsWith("①"))
               .join("\n")
               .trim() || "It can be a permission, a login or the question if you trust the folder.",
-          options: terminal,
+          options: [...terminal, track].filter(Boolean),
+        },
+      ],
+      untracked: () => [
+        {
+          question: "This session has no task",
+          context: x.busy ? "The agent works now. You can track the session when its turn ends." : "",
+          options: [track].filter(Boolean),
         },
       ],
       review: () => [
@@ -253,7 +278,7 @@ function decisions(x) {
           ],
         },
       ],
-    }[x.needs]?.() || []
+    }[x.needs || (x.id ? "" : "untracked")]?.() || []
   );
 }
 function reason(x) {
@@ -261,7 +286,7 @@ function reason(x) {
   if (x.needs === "result") return x.note;
   return all.length
     ? all[0].question + (all.length > 1 ? ` (and ${all.length - 1} more)` : "")
-    : x.note || x.plan?.[x.step - 1] || x.stage || "Starts";
+    : x.note || x.plan?.[x.step - 1] || x.stage || (x.id ? "Starts" : x.busy ? "Works now" : "Idle");
 }
 
 const found = (text) =>
@@ -285,7 +310,7 @@ function row(x) {
     el(
       "span",
       { class: `why${stops(x) ? "" : " dim"}` },
-      x.found ? found(x.found) : (x.pick ? "Autopilot answers: " : "") + reason(x),
+      x.found ? found(x.found) : [x.pick && [countdown(x, "Autopilot answers"), ": "], reason(x)],
     ),
     el(
       "span",
@@ -293,7 +318,7 @@ function row(x) {
       [
         find && !ended(x) && "open",
         x.state === "failed" && "failed",
-        x.autopilot && !ended(x) && "autopilot",
+        x.autopilot && !ended(x) && (held(x) ? "autopilot waits for you" : "autopilot"),
         x.needs && x.effort !== x.repos.join() && x.effort,
         x.repos.join(", "),
         who(x),
@@ -337,7 +362,8 @@ function drawList() {
     turn,
   );
   const ask = waits(space),
-    rest = groups();
+    rest = groups(),
+    free = loose();
   $("list").replaceChildren(
     ...(listed()
       ? [
@@ -360,8 +386,11 @@ function drawList() {
             ),
             ...tasks.map(row),
           ]),
+          free.length > 0 && el("h2", null, "Sessions without a task"),
+          ...free.map(row),
           !ask.length &&
             !rest.length &&
+            !free.length &&
             el(
               "p",
               { class: "calm dim small" },
@@ -535,16 +564,12 @@ function drawTask() {
             }),
             el("strong", null, "Autopilot"),
             x.pick
-              ? el("span", {
-                  class: "call small",
-                  "data-at": x.pick[1],
-                  "data-text": asks.length > 1 ? "the recommended answers" : `“${x.pick[0]}”`,
-                })
+              ? el("span", { class: "call small" }, "Turn it off to decide yourself.")
               : el(
                   "span",
                   { class: "dim small" },
                   x.autopilot
-                    ? "It takes the recommended answers. You get only the questions without one."
+                    ? "It takes the recommended answers. You get the questions without one, and those that the agent marks for you."
                     : "Let the hub take the recommended answers in this task.",
                 ),
           ),
@@ -577,12 +602,17 @@ function drawTask() {
       ...asks.map((d, i) =>
         el(
           "section",
-          { class: "decide" },
+          { class: x.needs ? "decide" : "decide sent" },
           !i &&
+            x.needs &&
             el(
               "p",
               { class: "small call" },
-              x.needs === "result" ? `Ready for ${ago(x.since)}` : `Stopped for you ${ago(x.since)}`,
+              x.needs === "result"
+                ? `Ready for ${ago(x.since)}`
+                : x.pick
+                  ? countdown(x, `Autopilot takes ${many ? "the recommended answers" : `“${x.pick[0]}”`}`)
+                  : [`Stopped for you ${ago(x.since)}`, held(x) && `. ${held(x)}`],
             ),
           el("h2", null, many && `${i + 1}. `, d.question),
           d.context && markdown(d.context),
@@ -781,7 +811,9 @@ function drawTask() {
 function draw(force) {
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
-    now = everything().find((x) => key(x) === chosen);
+    now = everything().find((x) => key(x) === chosen),
+    opened = !now && state.now.find((x) => `s${x.session}` === chosen);
+  if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
   if (now) {
     shown = now;
     if (sent && now.needs && Date.now() > sent.until + 1500) sent = null;
@@ -796,6 +828,7 @@ function draw(force) {
     ]);
   if (list !== drawn[0]) {
     drawList();
+    tick();
     drawn[0] = list;
   }
   // A redraw would break typing and dictation in the task.
@@ -833,7 +866,7 @@ async function turn(to) {
 function tick() {
   for (const node of document.querySelectorAll("[data-at][data-text]")) {
     const left = Math.ceil(node.dataset.at - Date.now() / 1000);
-    node.textContent = `It takes ${node.dataset.text}${left > 0 ? ` in ${left} s. Turn it off to decide yourself.` : "."}`;
+    node.textContent = `${node.dataset.text} ${left > 0 ? `in ${left} s` : "now"}`;
   }
 }
 function note(text) {
