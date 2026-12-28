@@ -104,7 +104,7 @@ def database() -> Path:
 
 class Store:
     def __init__(self, path: Path | None = None):
-        path = path or database()
+        path = self.path = path or database()
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -124,6 +124,19 @@ class Store:
             self.db.execute("rollback")
             raise
         self.db.execute("commit")
+
+    @contextmanager
+    def read_at_once(self) -> Generator[None]:
+        """All reads inside see the same moment, also when another process writes."""
+        self.db.execute("begin")
+        try:
+            yield
+        finally:
+            self.db.execute("commit")
+
+    def version(self) -> int:
+        """A new number after each write of another connection, also of another process."""
+        return int(self.db.execute("pragma data_version").fetchone()[0])
 
     # Agents and their panes
 
@@ -566,6 +579,16 @@ class Store:
 
     def messages(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute("select * from message where task=? order by id", (task_id,)).fetchall()
+
+    def highlights(self, task_id: int) -> list[sqlite3.Row]:
+        """What the list shows: the last message, the last one of the user, and the answers of autopilot."""
+        return self.db.execute(
+            "select * from message where id in ("
+            "select max(id) from message where task=?1 union "
+            "select max(id) from message where task=?1 and author='user' union "
+            "select id from message where task=?1 and kind='autopilot') order by id",
+            (task_id,),
+        ).fetchall()
 
     def changes(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute("select at, state from change where task=? order by at", (task_id,)).fetchall()

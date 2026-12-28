@@ -150,6 +150,26 @@ The table `words` is a full-text index (SQLite FTS5) with one row for each task.
 
 There is one database. `space` divides the tasks into personal and work tasks.
 
+## A change goes to the page
+
+```mermaid
+flowchart LR
+  agent[Agent or hook]:::ext -->|writes| db[(hub.db)]:::store
+  term[agterm]:::ext -->|events| server[Server]:::core
+  db -->|data_version,<br/>each 0.05 s| server
+  server -->|new state| stream[/api/events]:::core
+  stream --> page[Page]:::core
+  page -->|GET /api/state| server
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
+```
+
+The server builds the state one time for each change, and all pages get the same copy. A request does not wait for agterm: the server reads the tree and the screens in the background. The state has only the messages that the list shows. The page gets all messages of the open task from `/api/tasks`.
+
+The stream says only that the state changed. It sends a ping each 3 seconds. If the page has no stream, it asks each 1.5 seconds. A hidden page asks nothing.
+
 ## Modules
 
 | File | Function |
@@ -167,6 +187,7 @@ There is one database. `space` divides the tasks into personal and work tasks.
 
 | Failure | Result |
 |---|---|
+| agterm has no events | The server reads the tree each 1.5 seconds. |
 | The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |

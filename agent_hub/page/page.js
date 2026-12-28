@@ -27,7 +27,7 @@ let tab = "now",
   project = "",
   failed = false,
   rows = NOTHING, // the results of a search, or the finished tasks
-  other = [], // the selected task, if it is not in the state
+  other = [], // the selected task with all its messages
   got = "";
 let chosen = location.hash.slice(1),
   shown = null,
@@ -1185,7 +1185,7 @@ function drawTask() {
 function draw(force) {
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
-    known = [...state.now, ...state.sessions, ...other],
+    known = [...other, ...state.now, ...state.sessions],
     found = known.find((x) => key(x) === chosen),
     opened = !found && state.now.find((x) => `s${x.session}` === chosen);
   if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
@@ -1197,7 +1197,7 @@ function draw(force) {
   $("trouble").replaceChildren(
     ...(lost
       ? inline(
-          `**No connection to the hub.** This page shows the data of ${clock(loaded)}. Type \`agent-hub open\` in a terminal.`,
+          `**No connection to the hub.** ${loaded ? `This page shows the data of ${clock(loaded)}. ` : ""}Type \`agent-hub open\` in a terminal.`,
         )
       : [state.trouble]),
   );
@@ -1235,7 +1235,7 @@ function open(to, replace) {
     );
   document.activeElement?.blur();
   draw(true);
-  if (to && !shown) load(); // a finished task comes with its messages only when it is open
+  if (to) load(); // the messages of a task come only when it is open
   $("task").scrollTop = 0;
   document.querySelector(".row[aria-current=true]")?.scrollIntoView({ block: "nearest" });
 }
@@ -1322,6 +1322,8 @@ async function reply(x, { text = "", answers, undo }) {
       ? async () => {
           if (await post("undo", { task: x.id })) {
             sent = null;
+            if (answers) picks[to] = answers;
+            current = answers?.length || 0;
             draw(true);
           }
         }
@@ -1339,7 +1341,7 @@ const CLEAN =
 const explain = (x) => reply(x, { text: SIMPLER, undo: true });
 const pilot = (x) => post("autopilot", { task: x.id, on: !x.autopilot });
 
-// What the page needs besides the state: rows of a search or of Done, and a task that is not in the state.
+// What the page needs besides the state: the rows of a search or of Done, and all messages of the open task.
 const wanted = () => {
   const done = { limit, space, project, failed: failed ? 1 : "" };
   return [
@@ -1348,12 +1350,16 @@ const wanted = () => {
       : tab === "done"
         ? `done?${new URLSearchParams(done)}`
         : "",
-    /^t\d+$/.test(chosen) && !state.now.some((x) => key(x) === chosen) ? `tasks?task=${chosen.slice(1)}` : "",
+    /^t\d+$/.test(chosen) ? `tasks?task=${chosen.slice(1)}` : "",
   ];
 };
-async function load() {
+async function read() {
   try {
-    const r = await fetch("/api/state", { headers: tag ? { "If-None-Match": tag } : {}, cache: "no-store" });
+    const r = await fetch("/api/state", {
+      headers: tag ? { "If-None-Match": tag } : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
     if (r.status === 200) {
       const { version } = state;
       state = await r.json();
@@ -1364,6 +1370,7 @@ async function load() {
     lost = false;
     const more = wanted();
     if (r.status === 200 || got !== more.join()) {
+      got = "";
       const answers = await Promise.all(
         more.map((path) => path && fetch(`/api/${path}`).then((r) => r.ok && r.json())),
       );
@@ -1374,13 +1381,67 @@ async function load() {
     }
   } catch {
     tag = got = "";
-    lost = true;
+    lost = now() - loaded > 3; // an update takes less
   }
   // After an update, but not under the hands of the user: letters outside a field are commands.
   if (renewed && !$("new").open && !document.activeElement?.matches("input, textarea, select"))
     return location.reload();
   draw();
 }
+// One request at a time. A call during a request gets the next one, thus it sees its own change.
+let running = null,
+  queued = null;
+function load() {
+  if (running) {
+    queued ||= running.then(() => {
+      queued = null;
+      return load();
+    });
+    return queued;
+  }
+  running = read().finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+// The server says when the state changed. Without its stream, the page asks each 1.5 seconds.
+let stream = null,
+  heard = 0,
+  tried = 0;
+const hear = () => {
+  heard = Date.now();
+  if (!lost) loaded = now();
+};
+function listen() {
+  stream?.close();
+  stream = null;
+  heard = 0;
+  if (document.hidden) return;
+  tried = Date.now();
+  stream = new EventSource("/api/events");
+  stream.onmessage = (e) => {
+    hear();
+    if (e.data !== tag) load();
+  };
+  stream.addEventListener("ping", hear);
+  stream.onerror = () => {
+    heard = 0;
+    load();
+  };
+}
+document.addEventListener("visibilitychange", () => {
+  listen();
+  if (!document.hidden) load();
+});
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - heard > 7000) {
+    load();
+    if (Date.now() - tried > 10000) listen();
+  } else if (renewed) load();
+  else draw(); // "3 min" changes with the time only
+}, 1500);
 
 $("find").oninput = () => {
   find = $("find").value.trim();
@@ -1763,5 +1824,5 @@ load().then(() => {
   const first = waiting()[0];
   if (!chosen && first && !narrow.matches) open(key(first), true);
 });
-setInterval(load, 1500);
+listen();
 setInterval(tick, 1000);

@@ -12,6 +12,8 @@
 - With several decisions, the answered ones fold, and one push selects all recommended answers.
 - `u` takes an answer back. `?` shows all keys.
 - If the server stops, the page says so on all views and shows how old its data is.
+- The page shows a change at once: a report of an agent in less than 0.1 s, a change in agterm usually in less than 0.3 s. Before, it took 1 to 2 seconds. The page asks nothing while nothing changes.
+- A slow agterm does not stop the page any more.
 
 ## 0.2.1 (2026-12-28)
 
