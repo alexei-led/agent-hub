@@ -1,0 +1,232 @@
+"""The agent-hub command."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from agent_hub import brief, config, hooks, term
+from agent_hub.install import install
+from agent_hub.server import PORT, server
+from agent_hub.store import STAGES, Agent, HubError, Store
+
+NAME = "agent-hub"
+URL = f"http://127.0.0.1:{PORT}/"
+LAUNCHER = Path(__file__).resolve().parents[1] / "bin/agent-hub"
+
+
+def caller(store: Store) -> Agent:
+    pane = os.environ.get("AGTERM_PANE_ID", "")
+    known = store.agent_in(pane)
+    conversation = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if known and (known.kind != "claude" or known.conversation == conversation):
+        return known
+    agent = hooks.here("claude", conversation or "")
+    if not agent:
+        raise HubError(
+            "run this from Claude Code or Pi in an agterm pane; "
+            "a Pi started before agent-hub was installed needs /reload"
+        )
+    return agent
+
+
+def readable(rows, store: Store) -> list:
+    """The user at a terminal reads every task, an agent only those that are open to its account."""
+    if sys.stdout.isatty():
+        return list(rows)
+    agent, accounts = caller(store), config.load()
+    return [row for row in rows if not accounts.closed(row, agent)]
+
+
+def one(task: int, store: Store):
+    row = store.task(task)
+    if not readable([row], store):
+        raise HubError(f"task {task} is {row['space']}, and this agent runs on another account")
+    return row
+
+
+def show(row, store: Store, full: bool) -> str:
+    refs = " ".join(json.loads(row["refs"]))
+    head = f"task {row['id']} [{row['state']}] {row['title']} ({row['space']}, {row['project']}) {refs}"
+    head = head.rstrip()
+    if not full:
+        return f"{head}\n  {row['stage']}: {row['note']}".rstrip(": \n")
+    lines = [head, f"Goal: {row['goal']}"] if row["goal"] else [head]
+    for message in store.messages(row["id"]):
+        at = time.strftime("%m-%d %H:%M", time.localtime(message["at"]))
+        text = brief.render(json.loads(message["decisions"])) or message["text"]
+        lines.append(f"{at} {message['author']} {message['kind']}: {text}")
+    return "\n".join(lines)
+
+
+def open_hub() -> None:
+    def ready() -> bool:
+        try:
+            with urllib.request.urlopen(URL, timeout=1) as reply:
+                return NAME in reply.read(300).decode(errors="replace")
+        except (urllib.error.URLError, OSError):
+            return False
+
+    session = next((key for key, node in term.sessions().items() if node["name"] == NAME), None)
+    if not session:
+        command = shlex.join([sys.executable, str(LAUNCHER), "serve"])
+        session = term.ctl(
+            "session", "new", "--name", NAME, "--cwd", str(Path.home()), "--no-select", "--command", command
+        ).strip()
+    for _ in range(50):
+        if ready():
+            break
+        time.sleep(0.1)
+    else:
+        raise HubError(f"the server does not answer on {URL}; look at the {NAME} session")
+    if not term.sessions()[session].get("htmlOverlays"):
+        term.ctl("session", "overlay", "open", "--url", URL, "--js", "--chromeless", "--target", session)
+    term.ctl("session", "select", "--target", session)
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog=NAME, description="A task inbox over the agents in agterm.")
+    sub = root.add_subparsers(dest="command", required=True)
+
+    def add(name: str, text: str) -> argparse.ArgumentParser:
+        return sub.add_parser(name, help=text, description=text)
+
+    start = add("start", "Open a task for this conversation.")
+    start.add_argument("title")
+    start.add_argument("--goal", required=True, help="what this is and why, for a person who forgot it")
+    start.add_argument("--ref", action="append", default=[], help="a Bead id, or an issue or PR URL")
+    stage = add("stage", "Say what the work is at now.")
+    stage.add_argument("stage", choices=STAGES)
+    stage.add_argument("note", help="one sentence for the user")
+    stage.add_argument("--ref", action="append", default=[], help="an issue or PR URL that is new")
+    plan = add("plan", "Say which step is under way; steps are what the user can see done.")
+    plan.add_argument("step", type=int, help="the current step, from 1; one past the last when all are done")
+    plan.add_argument("steps", nargs="*", help="all steps, when they are new or changed")
+    need = add("need", "Ask the user; then end the turn.")
+    need.add_argument("question", nargs="?", default="")
+    need.add_argument("answers", nargs="*", help="'answer (Recommended) :: what happens then'")
+    need.add_argument("--context", default="", help="Markdown: what the user must know to decide")
+    need.add_argument("--brief", help="a Markdown file with one or more decisions, or - for stdin")
+    need.add_argument(
+        "--only-user",
+        action="store_true",
+        help="autopilot must not answer: data is lost for good, or money is spent",
+    )
+    wait = add("wait", "Say what outside the task it waits for; then end the turn.")
+    wait.add_argument("reason")
+    finish = add("finish", "Hand in the result.")
+    finish.add_argument("result")
+    outcome = finish.add_mutually_exclusive_group(required=True)
+    outcome.add_argument("--good", action="store_true")
+    outcome.add_argument("--bad", action="store_true")
+    resume = add("resume", "Continue an earlier task in this conversation.")
+    resume.add_argument("task", type=int)
+    history = add("history", "Print a task, or find tasks by text.")
+    history.add_argument("task", type=int, nargs="?")
+    history.add_argument("--find")
+    add("peers", "List the open tasks.")
+    add("open", "Show the hub in agterm.")
+    serve = add("serve", "Run the server.")
+    serve.add_argument("--port", type=int, default=PORT)
+    add("install", "Add the hooks, the Pi extension and the skill.")
+    add("claude-hook", "Internal: Claude Code hook.")
+    add("on-status", "Internal: agterm status hook.")
+    pi = add("pi-hook", "Internal: Pi extension.")
+    pi.add_argument("action", choices=("start", "prompt", "stop", "listen"))
+    pi.add_argument("conversation")
+    pi.add_argument("model", nargs="?", default="")
+    return root
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.command == "install":
+        install(LAUNCHER, config.load())
+        return 0
+    if args.command == "open":
+        open_hub()
+        return 0
+    store = Store()
+    if args.command == "claude-hook":
+        return hooks.claude(store)
+    if args.command == "on-status":
+        return hooks.on_status(store)
+    if args.command == "pi-hook":
+        return hooks.pi(store, args.action, args.conversation, args.model)
+    if args.command == "serve":
+        print(f"agent-hub on http://127.0.0.1:{args.port}/")
+        hub = server(store, args.port)
+        threading.Thread(target=hub.view.watch, daemon=True).start()
+        hub.serve_forever()
+    if args.command == "peers":
+        rows = readable(store.tasks(time.time()), store)
+        print("\n".join(show(row, store, False) for row in rows) or "no open tasks")
+        return 0
+    if args.command == "history" and args.find:
+        rows = readable(store.find(args.find), store)
+        print(
+            "\n".join(
+                show(row, store, False)
+                + ("\n  …" + " ".join(re.sub("[\2\3]", "", row["found"]).split()) if row["found"] else "")
+                for row in rows
+            )
+            or "nothing found"
+        )
+        return 0
+    if args.command == "history" and args.task:
+        print(show(one(args.task, store), store, True))
+        return 0
+    agent = caller(store)
+    if args.command == "history":
+        task = store.current(agent.conversation)
+        print(show(task, store, True) if task else "this conversation has no task")
+        return 0
+    if args.command == "start":
+        project = os.getcwd()
+        accounts = config.load()
+        space = accounts.owner(project, args.ref) or agent.account
+        number = store.start(agent, args.title, project, args.ref, space, config.checkout(project), args.goal)
+        print(f"task {number} is open")
+        print(store.recall(number, lambda row: not accounts.closed(row, agent)))
+    elif args.command == "resume":
+        store.resume(agent, one(args.task, store)["id"])
+        print(show(store.task(args.task), store, True))
+    elif args.command == "stage":
+        store.stage(agent, args.stage, args.note, args.ref)
+    elif args.command == "plan":
+        store.plan(agent, args.step, args.steps)
+    elif args.command == "need":
+        if args.brief:
+            try:
+                text = sys.stdin.read() if args.brief == "-" else Path(args.brief).read_text()
+            except OSError as error:
+                raise HubError(f"cannot read the brief: {error}") from error
+            decisions = brief.parse(text)
+        else:
+            decisions = [brief.decision(args.question, args.context, args.answers)]
+        store.need(agent, decisions, args.only_user)
+        print("asked; end your turn now, the answer starts the next one")
+    elif args.command == "wait":
+        store.wait(agent, args.reason)
+    elif args.command == "finish":
+        store.finish(agent, args.result, args.good)
+        print("handed in")
+    return 0
+
+
+def main() -> int:
+    try:
+        return run(parser().parse_args())
+    except (HubError, term.TerminalError) as error:
+        print(f"agent-hub: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130

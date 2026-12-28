@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs all checks and scans the full history, unless the push only deletes.
+push=
+while read -r _ sha _; do
+	case $sha in *[!0]*) push=1 ;; esac
+done
+[ "$push" ] || exit 0
+gitleaks git --redact --no-banner --log-level warn . && make all

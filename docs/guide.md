@@ -1,0 +1,176 @@
+# User guide
+
+Install agent-hub [as the README shows](../README.md#install).
+
+## Page
+
+![The list of tasks and one task with two decisions](page-light.png)
+
+The left side is the list of tasks. The right side is one task, with all that you must know to decide:
+
+1. The goal of the task, for the time when you do not remember it
+2. The decisions, each with a context, the answers and a recommendation
+3. The work since your last answer, the steps, and the files that are not committed
+
+The page stays on the task after your answer. You select when to go to the next one. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
+
+| List | Contents |
+|---|---|
+| Needs you | The longest wait is first |
+| Name of a workspace | Tasks of one agterm workspace that continue without you |
+| Done | The last 50 finished tasks |
+
+In the strip, blue is work, orange is your time, stripes are a wait for someone else.
+
+| Key | Action |
+|---|---|
+| `1` to `9` | Select this answer |
+| `Enter` | Send the answers, then go to the next task that needs you |
+| `r` `e` | Write to the agent, or ask for a simpler question |
+| `j` `k` | Go to the next or previous task |
+| `a` | Start or stop autopilot for this task |
+| `o` | Open the terminal |
+| `/` | Find a task |
+| `n` | Write a new task |
+| `d` | Show finished tasks |
+
+You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. To speak a text, use the dictation of the Mac or the iPhone.
+
+## New task
+
+```mermaid
+flowchart LR
+  text[You write<br/>what to do]:::core --> where[Project, agent<br/>and router profile]:::core
+  where --> session[agterm opens<br/>a session]:::ext --> agent[The agent gets<br/>your text]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+If your text contains the name of a project, the page selects this project. The page remembers the agent that you used last for personal and for work projects.
+
+## Find and continue an old task
+
+Write some words in "Find any task", or push `/`. The search reads the title, the goal, all questions with their context, your answers and the result, in open and finished tasks. The sequence and the endings of the words are not important. A number finds the task with this number.
+
+A finished task shows its result and what you decided. To continue it, write what to do next:
+
+```mermaid
+flowchart LR
+  find[Find the task]:::core --> write[Write what<br/>to do next]:::core
+  write --> session[New session, same agent<br/>and router profile]:::ext --> read[The agent reads goal,<br/>decisions and result]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+When a task starts, the hub gives the agent a maximum of three tasks with similar titles and goals. The agent decides if one is related, and tells you which one it used.
+
+The search knows only the tasks of the hub, not older sessions.
+
+## Autopilot
+
+Autopilot takes the recommended answers when you do not answer for 10 seconds. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+
+```mermaid
+flowchart LR
+  ask[Agent asks]:::core --> rec{Does each decision have<br/>a recommendation?}
+  rec -->|no| you[Waits for you]:::up
+  rec -->|only for you| you
+  rec -->|yes| timer[10 seconds]:::stay
+  timer -->|you turn<br/>it off| you
+  timer -->|time is up| go[Agent continues]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef stay  fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+> Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge.
+
+Agents mark a question "only for you" if the answer deletes data for good, spends money or publishes something. The hub cannot make sure that an agent does this. Permission prompts always wait for you.
+
+## Commands
+
+The agents use most commands. You use these:
+
+| Command | Result |
+|---|---|
+| `agent-hub open` | Opens the page |
+| `agent-hub peers` | Lists the open tasks |
+| `agent-hub history 12` | Shows all messages of task 12 |
+| `agent-hub history --find TEXT` | Finds old tasks |
+
+## Accounts and routers
+
+`~/.config/agent-hub/config.json` tells the hub which accounts you have. Without this file, all tasks are personal.
+
+```json
+{
+  "accounts": {
+    "personal": { "owners": ["me"] },
+    "work": {
+      "owners": ["company"],
+      "folders": ["~/Workspace/company-notes"],
+      "claude": "~/.claude-work",
+      "pi": "~/.pi/agent/sessions-company",
+      "private": true
+    }
+  },
+  "projects": ["~/Workspace"],
+  "launch": {
+    "claude personal": "claude",
+    "claude work": "claude-work",
+    "claude work codex": "claude-work-codex",
+    "pi work": "pi-work",
+    "pi work *": "pi-work --model *"
+  }
+}
+```
+
+### How the hub finds the account and the owner
+
+```mermaid
+flowchart LR
+  agent[Agent starts]:::core --> folder{Which folder<br/>does it use?}
+  folder -->|claude or pi folder<br/>of an account| acc[That account]:::core
+  folder -->|a different folder| def[Account without<br/>a folder]:::core
+  task[Task starts]:::core --> repo{Who owns the<br/>folder or repository?}
+  repo -->|folders or owners<br/>of an account| own[That account]:::core
+  repo -->|no rule| same[Account of<br/>the agent]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+```
+
+An agent on your work account can do a personal task. The page then shows the task as personal.
+
+| Key | Meaning |
+|---|---|
+| `owners` | GitHub owners, as regular expressions |
+| `folders` | Folders without a GitHub remote |
+| `claude` | `CLAUDE_CONFIG_DIR` of this account |
+| `pi` | Parent folder of the Pi sessions of this account |
+| `private` | Agents on other accounts cannot read or start these tasks |
+| `projects` | Folders with repositories. You can start a task in each repository. |
+| `launch` | Command for `agent account router`. `*` is the name of the router profile |
+
+The hub gets the router profile from the agent:
+
+| Agent | Router | Profile |
+|---|---|---|
+| Claude Code | claude-router | `CLAUDE_ROUTER_PROVIDER`, for example `codex` |
+| Pi | pi-model-router | The model of the session, for example `router/mixed` |
+
+Each `launch` line without `*` is a choice for a new task. If there is no line for a profile, a continued task uses the line without a profile.
+
+## Problems
+
+| Symptom | Cause | Correction |
+|---|---|---|
+| "This session cannot take messages" | The agent started before the installation, or you typed `/clear` | Start the agent again. In Pi, type `/reload`. |
+| An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |
+| "The question changed" | The agent asked a new question | Read the new question and answer it. |
+| "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
+| A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
+
+Data is in `~/.local/state/agent-hub/hub.db`. Only your user can read this file.

@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# State of the agents that work here
+.claude/
+.pi/
+.revmux/
+
+# Notes about real work: never commit
+/research/
+
+# Secrets
+.env
+.env.*
+
+# macOS
+.DS_Store

@@ -1,0 +1,399 @@
+"""The page and its API, for this Mac only."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import sqlite3
+import sys
+import threading
+import time
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from agent_hub import brief, config, term
+from agent_hub.store import ENDED, Agent, HubError, Store
+
+PORT = 7431
+OWN = os.environ.get("AGTERM_SESSION_ID", "")
+PAGE = Path(__file__).with_name("page")
+FILES = {
+    "/": ("index.html", "text/html"),
+    "/page.css": ("page.css", "text/css"),
+    "/page.js": ("page.js", "text/javascript"),
+}
+TREE_AGE, SCREEN_AGE = 1.5, 15
+HOLD, START = 4, 25
+REPOSITORY = re.compile(r"github\.com/[^/]+/([^/#?]+)")
+
+
+class View:
+    """What the page shows: the tasks, and the other sessions that wait for the user."""
+
+    def __init__(self, store: Store):
+        self.store = store
+        self.lock = threading.RLock()
+        self.tree: tuple[float, dict[str, dict[str, Any]], str] = (0, {}, "")
+        self.cached: dict[tuple[str, str], tuple[float, Any]] = {}
+        self.marked = ""
+
+    def state(self) -> dict[str, Any]:
+        with self.lock:
+            sessions, trouble = self._sessions()
+            try:
+                accounts = config.load()
+            except HubError as error:
+                accounts, trouble = config.Config(), str(error)
+            tasks = [self._task(row, sessions, accounts, trouble) for row in self.store.tasks(time.time())]
+            unread = [row for row in self.store.ended() if not row["seen"]]
+            tasks += [self._task(row, sessions, accounts, trouble) for row in unread]
+            taken = {task["session"] for task in tasks}
+            others = [
+                self._other(node, accounts)
+                for key, node in sessions.items()
+                if key not in taken
+                and key != OWN
+                and (node.get("status") == "blocked" or node.get("reviews"))
+            ]
+            return {"now": tasks, "sessions": others, "trouble": trouble, "spaces": list(accounts.accounts)}
+
+    def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
+        """The search in all tasks, one task, or the finished ones."""
+        with self.lock:
+            sessions, trouble = self._sessions()
+            rows = (
+                [self.store.task(int(task))]
+                if task
+                else self.store.find(text)
+                if text
+                else self.store.ended()
+            )
+            return [self._task(row, sessions, config.load(), trouble) for row in rows]
+
+    def watch(self) -> None:
+        """Autopilot, and the mark on the hub's own session: they work while the page is closed."""
+        while True:
+            time.sleep(TREE_AGE)
+            try:
+                with self.lock:
+                    self.store.steer()
+                    state = self.state()
+                waits = state["sessions"] or [
+                    task for task in state["now"] if task["needs"] and not task["pick"]
+                ]
+                mark = "blocked" if waits else "idle"
+                if OWN and mark != self.marked:
+                    term.ctl("session", "status", mark, "--target", OWN)
+                    self.marked = mark
+            except (HubError, term.TerminalError, sqlite3.Error) as error:
+                print(error, file=sys.stderr)
+
+    def _sessions(self) -> tuple[dict[str, dict[str, Any]], str]:
+        at, known, _ = self.tree
+        if time.time() - at > TREE_AGE:
+            try:
+                self.tree = (time.time(), term.sessions(), "")
+            except (term.TerminalError, ValueError) as error:
+                self.tree = (time.time(), known, f"agterm does not answer: {error}")
+        return self.tree[1], self.tree[2]
+
+    def _task(
+        self, row: sqlite3.Row, sessions: dict[str, dict[str, Any]], accounts: config.Config, trouble: str
+    ) -> dict[str, Any]:
+        node = sessions.get(row["session"], {})
+        lives = self.store.agent_in(row["pane"])
+        refs, ended = json.loads(row["refs"]), row["state"] in ENDED
+        review = next((review["title"] for review in node.get("reviews", [])), "")
+        needs = {"asking": "question", "quiet": "silent"}.get(row["state"], "")
+        if ended:
+            needs = "" if row["seen"] else "result"
+        elif not needs:
+            # Nobody reports from a new session: it stands at a login or at "Trust this folder?".
+            silent = not row["conversation"] and time.time() - row["updated"] > START
+            asks = row["state"] == "working" and (silent or node.get("status") == "blocked")
+            needs = (
+                "review" if review else "closed" if not node and not trouble else "terminal" if asks else ""
+            )
+        messages = [dict(message) for message in self.store.messages(row["id"])]
+        question = next((message for message in messages if message["id"] == row["question"]), None)
+        if question:
+            question = {**question, "decisions": json.loads(question["decisions"])}
+        repositories = [
+            Path(row["checkout"]).name,
+            *(found[1] for ref in refs if (found := REPOSITORY.search(ref))),
+        ]
+        changes = self.store.changes(row["id"])
+        return {
+            **dict(row),
+            "refs": refs,
+            "plan": json.loads(row["plan"]),
+            "messages": messages,
+            "question": question,
+            "needs": needs,
+            "review": review,
+            "repos": list(dict.fromkeys(repositories)),
+            "effort": node.get("workspace")
+            or next(
+                (
+                    other["workspace"]
+                    for other in sessions.values()
+                    if other["workspace_id"] == row["workspace"]
+                ),
+                "",
+            ),
+            "since": changes[-1]["at"] if changes else row["updated"],
+            "changes": [dict(change) for change in changes],
+            "helpers": sum(other.get("parent") == row["session"] for other in sessions.values()),
+            "pick": self.store.pick(row),
+            "unsaved": self._keep("unsaved", row["project"], config.unsaved) if needs else None,
+            "open": bool(node),
+            # Without the hooks, or after /clear, nothing in that pane can take a message.
+            "reachable": bool(node and lives and lives.conversation == row["conversation"]),
+            "launch": None if trouble else accounts.launcher(row["kind"], row["account"], row["router"]),
+        }
+
+    def _other(self, node: dict[str, Any], accounts: config.Config) -> dict[str, Any]:
+        folder, reviews = node.get("cwd") or "", [review["title"] for review in node.get("reviews", [])]
+        home = self._keep("checkout", folder, config.checkout) if folder else ""
+        return {
+            "session": node["id"],
+            "title": node["name"],
+            "effort": node["workspace"],
+            "open": True,
+            "repos": [Path(home).name] if home else [],
+            "review": reviews[0] if reviews else "",
+            "space": self._keep("owner", folder, lambda path: accounts.owner(path, [])) if folder else "",
+            "needs": "review" if reviews else "terminal",
+            "since": node.get("statusSince") or 0,
+            "text": "" if reviews else self._keep("screen", node["id"], self._question),
+        }
+
+    @staticmethod
+    def _question(session: str) -> str:
+        try:
+            return term.question_on(term.screen(session)) or ""
+        except term.TerminalError:
+            return ""
+
+    def _keep(self, kind: str, key: str, make: Callable[[str], Any]) -> Any:
+        """Git and screens are too slow for every request."""
+        at, value = self.cached.get((kind, key), (0, None))
+        if time.time() - at > SCREEN_AGE:
+            value = make(key)
+            self.cached[kind, key] = (time.time(), value)
+        return value
+
+
+def open_session(command: str, title: str, folder: str, workspace: str) -> str:
+    # Launchers can be functions of an interactive zsh.
+    return term.ctl(
+        "session",
+        "new",
+        "--no-select",
+        "--name",
+        title[:40],
+        "--cwd",
+        folder,
+        *(["--workspace", workspace] if workspace else []),
+        "--command",
+        shlex.join(["/bin/zsh", "-lic", command]),
+    ).strip()
+
+
+def where(accounts: config.Config) -> dict[str, Any]:
+    """The choices for a new task."""
+    projects: dict[str, dict[str, str]] = {}
+    for path in sorted(accounts.folders_with_code(), key=lambda path: len(path.parts)):
+        name = path.name if path.name not in projects else "/".join(path.parts[-3:])
+        projects[name] = {"path": str(path), "name": name, "space": accounts.owner(str(path), [])}
+    return {
+        "projects": list(projects.values()),
+        "launch": [key for key in accounts.launch if "*" not in key],
+        "private": [name for name in accounts.accounts if accounts.private(name)],
+    }
+
+
+def begin(store: Store, body: dict[str, Any]) -> None:
+    """A new task: its text waits in the hub for the agent that starts in the new session."""
+    accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
+    if not text:
+        raise HubError("say what to do")
+    if Path(folder) not in accounts.folders_with_code():
+        raise HubError(f"{folder} is not in the project folders of config.json")
+    command = accounts.launch.get(body["launch"])
+    if not command or "*" in command:
+        raise HubError(f"config.json has no launch command '{body['launch']}'")
+    kind, account, *router = body["launch"].split(" ", 2)
+    space = accounts.owner(folder, []) or account
+    if accounts.private(space) and account != space:
+        raise HubError(f"{Path(folder).name} is {space}: start an agent of that account")
+    # Beside the other sessions of this project.
+    workspace = next(
+        (
+            node["workspace_id"]
+            for node in term.sessions().values()
+            if node.get("cwd") and config.checkout(node["cwd"]) == folder
+        ),
+        "",
+    )
+    session = open_session(command, text.splitlines()[0], folder, workspace)
+    agent = Agent(kind, session, "", "", account, "".join(router), workspace)
+    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")))
+    store.recall(task, lambda row: not accounts.closed(row, agent))
+
+
+def proceed(store: Store, task: sqlite3.Row) -> None:
+    """Continue a task whose session is closed, on the same agent, account and router profile."""
+    sessions = term.sessions()
+    if task["session"] in sessions:
+        raise HubError("the session of this task is still open")
+    command = config.load().launcher(task["kind"], task["account"], task["router"])
+    if not command:
+        raise HubError(f"config.json has no launch command for '{task['kind']} {task['account']}'")
+    folder = next((path for path in (task["project"], task["checkout"]) if Path(path).is_dir()), None)
+    if not folder:
+        raise HubError(f"{task['checkout']} is gone")
+    known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
+    session = open_session(command, task["title"], folder, task["workspace"] if known else "")
+    store.continued(task["id"], session, command)
+
+
+def close(store: Store, task: sqlite3.Row) -> None:
+    """The user read the result: the session goes, the task stays in Done."""
+    if task["state"] not in ENDED:
+        raise HubError("this task has no result yet")
+    sessions = term.sessions()
+    node = sessions.get(task["session"])
+    if node:
+        if node.get("status") == "active":
+            raise HubError("the agent still works, close the task when its turn ends")
+        if any(other.get("parent") == task["session"] for other in sessions.values()):
+            raise HubError("this session has companions, close it in agterm")
+        term.ctl("session", "close", "--undoable", "--target", task["session"])
+    store.read(task["id"])
+
+
+def act(store: Store, name: str, body: dict[str, Any]) -> None:
+    if name == "select":
+        term.ctl("session", "select", "--target", str(body["session"]))
+    elif name == "begin":
+        begin(store, body)
+    elif name == "answer":
+        # A button is one key press away, so its answer can still be undone.
+        task, text = store.task(int(body["task"])), body.get("text")
+        if body.get("answers") and task["question"]:
+            decisions = json.loads(store.message(task["question"])["decisions"])
+            text = brief.compose(decisions, [str(answer) for answer in body["answers"]])
+        store.answer(task["id"], body.get("question"), str(text), hold=HOLD if body.get("undo") else 0)
+    elif name == "undo":
+        store.undo(int(body["task"]))
+    elif name == "autopilot":
+        store.autopilot(int(body["task"]), bool(body["on"]))
+    elif name == "dismiss":
+        store.dismiss(int(body["task"]))
+    elif name == "continue":
+        proceed(store, store.task(int(body["task"])))
+    elif name == "close":
+        close(store, store.task(int(body["task"])))
+    else:
+        raise HubError(f"no action {name}")
+
+
+class Hub(ThreadingHTTPServer):
+    view: View
+
+
+def server(store: Store, port: int = PORT) -> Hub:
+    view = View(store)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _reply(self, status: int, body: bytes, kind: str, **headers: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for key, value in headers.items():
+                self.send_header(key.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, status: int, value: Any) -> None:
+            self._reply(status, json.dumps(value).encode(), "application/json")
+
+        def _local(self) -> bool:
+            """A web page elsewhere can point a name at 127.0.0.1; its Host and Origin give it away."""
+            own = hub.server_port
+            hosts = (f"127.0.0.1:{own}", f"localhost:{own}")
+            origin = self.headers.get("Origin")
+            return self.headers.get("Host") in hosts and (
+                origin is None or origin in tuple(f"http://{host}" for host in hosts)
+            )
+
+        def do_GET(self) -> None:
+            if not self._local():
+                return self._json(403, {"error": "not from this Mac"})
+            if self.path in FILES:
+                name, kind = FILES[self.path]
+                # agterm adds its theme colors as an inline style.
+                return self._reply(
+                    200,
+                    (PAGE / name).read_bytes(),
+                    f"{kind}; charset=utf-8",
+                    Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; "
+                    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+                )
+            address = urlsplit(self.path)
+            try:
+                if address.path == "/api/state":
+                    value: Any = view.state()
+                elif address.path == "/api/tasks":
+                    value = view.listed(
+                        **{
+                            key: values[0]
+                            for key, values in parse_qs(address.query).items()
+                            if key in ("text", "task")
+                        }
+                    )
+                elif address.path == "/api/start":
+                    value = where(config.load())
+                else:
+                    return self._json(404, {"error": "no such page"})
+            except HubError as error:
+                return self._json(409, {"error": str(error)})
+            body = json.dumps(value).encode()
+            tag = f'"{hashlib.sha1(body).hexdigest()}"'
+            if self.headers.get("If-None-Match") == tag:
+                return self._reply(304, b"", "application/json", ETag=tag)
+            self._reply(200, body, "application/json", ETag=tag)
+
+        def do_POST(self) -> None:
+            size = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(size, 1 << 20))
+            # A form on another site cannot send this content type without asking first.
+            if not self._local() or self.headers.get("Content-Type") != "application/json":
+                return self._json(403, {"error": "not from the hub page"})
+            try:
+                with view.lock:
+                    act(store, self.path.removeprefix("/api/"), json.loads(body))
+                    view.tree = (0, *view.tree[1:])
+            except (HubError, term.TerminalError) as error:
+                return self._json(409, {"error": str(error)})
+            except (KeyError, TypeError, ValueError) as error:
+                return self._json(400, {"error": f"bad request: {error}"})
+            self._json(200, {})
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    hub = Hub(("127.0.0.1", port), Handler)
+    hub.view = view
+    return hub

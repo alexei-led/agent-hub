@@ -1,0 +1,160 @@
+# Architecture
+
+For a person who changes the code. The [user guide](guide.md) shows how to use the hub.
+
+## Parts
+
+```mermaid
+flowchart LR
+  you([You])
+  page[Page<br/>in agterm]:::core
+  server[Server<br/>127.0.0.1:7431]:::core
+  db[(hub.db<br/>SQLite)]:::store
+  hook[Hook or<br/>Pi extension]:::core
+  agent[Lead agent<br/>Claude Code or Pi]:::ext
+  term[agterm]:::ext
+
+  you <--> page <--> server <--> db
+  agent -->|agent-hub<br/>commands| db
+  db -->|answers| hook -->|new turn| agent
+  term -->|session status| server
+  server -->|new session| term
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
+```
+
+Green is agent-hub. Blue is a different program. Orange is storage.
+
+The database is the only connection between the parts. You can stop and start each part, and no message is lost.
+
+## An answer goes to the agent
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Hook
+  participant DB as hub.db
+  participant Page
+  Agent->>DB: agent-hub need: a brief with decisions
+  Note over Agent: The turn ends
+  Hook->>DB: Is there a message? (2 times each second)
+  DB-->>Page: Goal, context, answers, recommendation
+  Page->>DB: All answers, for this brief
+  DB-->>Hook: Answers
+  Hook->>Agent: Starts a new turn
+```
+
+The page sends the number of the brief with the answers. If the agent sent a new brief, the server refuses the old answers.
+
+Claude Code starts the turn because its `Stop` hook uses `asyncRewake` and ends with exit code 2. In Pi, the extension sends the answer as a user message.
+
+## States of a task
+
+```mermaid
+stateDiagram-v2
+  [*] --> working: start
+  working --> asking: need
+  working --> waiting: wait
+  working --> quiet: the turn ends<br/>two times without a reason
+  asking --> working: you answer
+  quiet --> working: you write
+  waiting --> working: stage
+  working --> done: finish --good
+  working --> failed: finish --bad
+```
+
+When a turn ends without a reason, the hub first asks the agent one time. Then it shows you the last words of the agent.
+
+"Drop task" on the page ends a task from each state. Its state becomes `failed`.
+
+## A session starts
+
+A new task and a continued task use the same path. The text waits in the database, so no launcher has to accept a prompt.
+
+```mermaid
+sequenceDiagram
+  participant Page
+  participant Server
+  participant agterm
+  participant Agent as New agent
+  Page->>Server: Start or continue task 12
+  Note over Server: Finds the launch command for<br/>agent, account and router profile
+  Server->>agterm: New session, same folder and workspace
+  agterm->>Agent: Starts
+  Note over Agent: The hook gives task 12<br/>to the first agent in this session
+  Server-->>Agent: Your text, or "read task 12"
+```
+
+If the worktree of a continued task is gone, the session starts in the main checkout.
+
+## Data
+
+```mermaid
+erDiagram
+  TASK ||--o{ MESSAGE : has
+  TASK ||--o{ CHANGE : "has, for the strip"
+  PANE ||--o| TASK : "shows, by conversation"
+  TASK {
+    int id
+    text goal "for a user who forgot the task"
+    text space "personal or work"
+    text state
+    text conversation "the agent"
+    text account
+    text router
+    int question "message with the open brief"
+    real autopilot "start time, or 0"
+  }
+  CHANGE {
+    real at
+    text state
+  }
+  MESSAGE {
+    text author "agent, user or hub"
+    text kind
+    json decisions "question, context, answers"
+    real delivered "empty: not read"
+  }
+  PANE {
+    text pane "address in agterm"
+    text conversation
+  }
+```
+
+The server examines the open questions every 1.5 seconds and does the work of autopilot. The page can be closed.
+
+The table `words` is a full-text index (SQLite FTS5) with one row for each task. The store writes it with each message.
+
+There is one database. `space` divides the tasks into personal and work tasks.
+
+## Modules
+
+| File | Function |
+|---|---|
+| `store.py` | Tasks, messages, and all rules about states |
+| `brief.py` | Reads the Markdown of a question. Refuses a question that has no context. |
+| `config.py` | Accounts, spaces and launch commands from `config.json` |
+| `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
+| `server.py`, `page/` | The page and its API |
+| `term.py` | All calls to `agtermctl`, and the question on a screen |
+| `cli.py`, `install.py` | Commands and installation |
+| `pi/index.ts` | The Pi extension |
+
+## Failures
+
+| Failure | Result |
+|---|---|
+| The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
+| The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
+| The session closes | The task moves to "Needs you". You can continue it. |
+| agterm does not answer | The page shows the error and the last known sessions. |
+| `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |
+
+## Security limits
+
+- The server accepts requests only from its own page on this Mac.
+- A program that operates as you can write to the database. The hub cannot prevent this.
+- An answer on the page is not a permission. Permission prompts stay in the terminal.
+- `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

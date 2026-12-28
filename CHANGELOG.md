@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- One page in agterm for the tasks of Claude Code and Pi agents: decisions with context, answers and a recommendation, progress, and results.
+- Start a task on the page: select the project, the agent and the router profile. agterm opens the session.
+- Continue a closed or finished task in a new session with the same account and router profile.
+- Autopilot for each task: it takes the recommended answers after 10 seconds.
+- Search in all tasks. A new task gets the numbers of earlier tasks with similar titles and goals.
+- Personal and work accounts. Agents on other accounts cannot read the tasks of a private account.

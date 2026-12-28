@@ -1,0 +1,655 @@
+"""Tasks and their messages in SQLite. Every rule about a task's state lives here."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import sqlite3
+import time
+from collections import Counter
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from agent_hub import brief
+
+AUTOPILOT = 10  # seconds the user has to take the question over
+STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
+ENDED = ("done", "failed")
+NUDGE = (
+    "[agent-hub] Automatic check, not the user. Your turn ended, but task {id} does not say why. "
+    "Run exactly one of these, then stop:\n"
+    "- agent-hub need 'question' 'answer (Recommended) :: what then' --context '...': you need the user\n"
+    "- agent-hub wait 'for what': a check, a review or another task must finish first\n"
+    "- agent-hub finish 'result' --good (or --bad): the work is over"
+)
+SCHEMA = """
+create table if not exists pane(
+  pane text primary key, session text not null, kind text not null, conversation text not null,
+  account text not null, router text not null, workspace text not null);
+create table if not exists task(
+  id integer primary key, title text not null, goal text not null default '', project text not null, checkout text not null,
+  space text not null, refs text not null,
+  state text not null default 'working', stage text not null default '', note text not null default '',
+  plan text not null default '[]', step integer not null default 0, question integer,
+  kind text not null, session text not null, pane text not null, conversation text not null,
+  account text not null, router text not null, workspace text not null,
+  model text not null default '', autopilot real not null default 0, seen integer not null default 0,
+  busy integer not null default 1, nudged integer not null default 0, waiter integer,
+  created real not null, updated real not null);
+create table if not exists message(
+  id integer primary key, task integer not null references task(id), at real not null,
+  author text not null, kind text not null, text text not null,
+  decisions text not null default '[]', guarded integer not null default 0, question integer, delivered real);
+create table if not exists change(task integer not null references task(id), at real not null, state text not null);
+create index if not exists change_task on change(task, at);
+create index if not exists message_task on message(task, id);
+create index if not exists task_conversation on task(conversation, id);
+create virtual table if not exists words using fts5(
+  title, goal, body, place, tokenize="unicode61 remove_diacritics 2", prefix='2 3');
+"""
+# English and Russian endings. A search for the rest as a prefix finds the other forms of the word.
+ENDING = re.compile(
+    r"(?<=\w{3})(ing|ed|es|s|(ам|ям|ым|им)и|[оеы][вйм]|[ое]го|[ое]му|[ая]м|[ая]х|и[яейю]|ая|яя|ое|ее|ые|ую|юю|[аеиоуыьюя])$"
+)
+
+
+def stems(text: str) -> list[str]:
+    return list(dict.fromkeys(ENDING.sub("", word) for word in re.findall(r"\w+", fold(text.lower()))))
+
+
+def fold(text: str) -> str:
+    return text.replace("ё", "е").replace("Ё", "Е")
+
+
+class HubError(Exception):
+    """A refusal the caller should read."""
+
+
+@dataclass(frozen=True)
+class Agent:
+    kind: str
+    session: str
+    pane: str
+    conversation: str
+    account: str = "personal"
+    router: str = ""
+    workspace: str = ""
+
+
+def database() -> Path:
+    root = os.environ.get("AGENT_HUB_HOME") or Path.home() / ".local/state/agent-hub"
+    return Path(root) / "hub.db"
+
+
+class Store:
+    def __init__(self, path: Path | None = None):
+        path = path or database()
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("pragma journal_mode=wal")
+        self.db.executescript(SCHEMA)
+        os.chmod(path, 0o600)
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def write(self) -> Generator[None]:
+        self.db.execute("begin immediate")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("rollback")
+            raise
+        self.db.execute("commit")
+
+    # Agents and their panes
+
+    def register(self, agent: Agent) -> None:
+        """The conversation is the identity; the pane is only its current address."""
+        with self.write():
+            self.db.execute(
+                "insert or replace into pane(pane,session,kind,conversation,account,router,workspace)"
+                " values(?,?,?,?,?,?,?)",
+                (
+                    agent.pane,
+                    agent.session,
+                    agent.kind,
+                    agent.conversation,
+                    agent.account,
+                    agent.router,
+                    agent.workspace,
+                ),
+            )
+            self.db.execute(
+                "update task set session=?, pane=?, account=?, router=?, workspace=? where conversation=?",
+                (agent.session, agent.pane, agent.account, agent.router, agent.workspace, agent.conversation),
+            )
+            # The first agent in a session that begin() or continued() opened takes the task.
+            self.db.execute(
+                "update task set conversation=?, pane=?, kind=?, account=?, router=?, workspace=?"
+                " where session=? and conversation=''",
+                (
+                    agent.conversation,
+                    agent.pane,
+                    agent.kind,
+                    agent.account,
+                    agent.router,
+                    agent.workspace,
+                    agent.session,
+                ),
+            )
+
+    def agent_in(self, pane: str) -> Agent | None:
+        row = self.db.execute("select * from pane where pane=?", (pane,)).fetchone()
+        return Agent(**{key: row[key] for key in row.keys()}) if row else None  # noqa: SIM118
+
+    # Reports from the agent
+
+    def current(self, conversation: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "select * from task where conversation=? order by id desc limit 1", (conversation,)
+        ).fetchone()
+
+    def _open(self, agent: Agent) -> sqlite3.Row:
+        task = self.current(agent.conversation)
+        if not task:
+            raise HubError("this conversation has no task: run agent-hub start 'title' first")
+        return task
+
+    def start(
+        self,
+        agent: Agent,
+        title: str,
+        project: str,
+        refs: list[str],
+        space: str = "",
+        checkout: str = "",
+        goal: str = "",
+    ) -> int:
+        title = title.strip()
+        if not title:
+            raise HubError("a task needs a title")
+        with self.write():
+            task = self.current(agent.conversation)
+            if task and task["state"] not in ENDED:
+                raise HubError(f"task {task['id']} is still open here: {task['title']}")
+            now = time.time()
+            cursor = self.db.execute(
+                "insert into task(title,goal,project,checkout,space,refs,kind,session,pane,conversation,account,"
+                "router,workspace,created,updated) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    title,
+                    goal.strip(),
+                    project,
+                    checkout or project,
+                    space or agent.account,
+                    json.dumps(refs),
+                    agent.kind,
+                    agent.session,
+                    agent.pane,
+                    agent.conversation,
+                    agent.account,
+                    agent.router,
+                    agent.workspace,
+                    now,
+                    now,
+                ),
+            )
+            task_id = int(cursor.lastrowid or 0)
+            self._set(task_id, state="working")
+            self._index(task_id)
+            return task_id
+
+    def begin(self, agent: Agent, text: str, project: str, space: str, autopilot: bool) -> int:
+        """A task that the user starts on the page. agent has a session, but no conversation yet."""
+        now = time.time()
+        first, _, rest = text.strip().partition("\n")
+        goal = rest if len(first) <= 80 else text
+        with self.write():
+            cursor = self.db.execute(
+                "insert into task(title,goal,project,checkout,space,refs,kind,session,pane,conversation,account,"
+                "router,workspace,autopilot,created,updated) values(?,?,?,?,?,'[]',?,?,'','',?,?,?,?,?,?)",
+                (
+                    first[:80],
+                    goal.strip(),
+                    project,
+                    project,
+                    space,
+                    agent.kind,
+                    agent.session,
+                    agent.account,
+                    agent.router,
+                    agent.workspace,
+                    now if autopilot else 0,
+                    now,
+                    now,
+                ),
+            )
+            task_id = int(cursor.lastrowid or 0)
+            self._set(task_id, state="working")
+            self._say(task_id, "user", "task", text)
+            return task_id
+
+    def resume(self, agent: Agent, task_id: int) -> None:
+        with self.write():
+            task = self.task(task_id)
+            mine = self.current(agent.conversation)
+            if mine and mine["id"] != task_id and mine["state"] not in ENDED:
+                raise HubError(f"task {mine['id']} is still open here: {mine['title']}")
+            self._set(
+                task_id,
+                kind=agent.kind,
+                session=agent.session,
+                pane=agent.pane,
+                conversation=agent.conversation,
+                account=agent.account,
+                router=agent.router,
+                workspace=agent.workspace,
+                state="working",
+                question=None,
+                busy=1,
+                nudged=0,
+                waiter=None,
+            )
+            if task["conversation"] != agent.conversation:
+                self._say(task_id, "hub", "resumed", "Continued in another session")
+            self._read_all(task_id)
+
+    def stage(self, agent: Agent, stage: str, note: str, refs: list[str]) -> int:
+        if stage not in STAGES:
+            raise HubError(f"stage is one of: {', '.join(STAGES)}")
+        with self.write():
+            task = self._open(agent)
+            refs = list(dict.fromkeys([*json.loads(task["refs"]), *refs]))
+            self._set(
+                task["id"], state="working", question=None, stage=stage, note=note, refs=json.dumps(refs)
+            )
+            self._say(task["id"], "agent", "stage", f"{stage}: {note}" if note else stage)
+            return task["id"]
+
+    def plan(self, agent: Agent, step: int, steps: list[str]) -> int:
+        with self.write():
+            task = self._open(agent)
+            steps = steps or json.loads(task["plan"])
+            if not 1 <= step <= len(steps) + 1:
+                raise HubError(f"step is 1 to {len(steps)}, or {len(steps) + 1} when all are done")
+            before = set(json.loads(task["plan"])[: max(task["step"] - 1, 0)])
+            self._set(task["id"], plan=json.dumps(steps), step=step)
+            for done in steps[: step - 1]:
+                if done not in before:
+                    self._say(task["id"], "agent", "step", done)
+            return task["id"]
+
+    def need(self, agent: Agent, decisions: list[brief.Decision], guarded: bool = False) -> int:
+        if fault := brief.fault(decisions):
+            raise HubError(fault)
+        with self.write():
+            task = self._open(agent)
+            text = "\n".join(item["question"] for item in decisions)
+            question = self._say(task["id"], "agent", "question", text, decisions=decisions, guarded=guarded)
+            self._set(task["id"], state="asking", question=question)
+            return task["id"]
+
+    def wait(self, agent: Agent, text: str) -> int:
+        if not text.strip():
+            raise HubError("say what the task waits for")
+        with self.write():
+            task = self._open(agent)
+            self._set(task["id"], state="waiting", question=None, note=text)
+            self._say(task["id"], "agent", "waiting", text)
+            return task["id"]
+
+    def finish(self, agent: Agent, text: str, good: bool) -> int:
+        if not text.strip():
+            raise HubError("say what the result is")
+        with self.write():
+            task = self._open(agent)
+            left = json.loads(task["plan"])[max(task["step"] - 1, 0) :]
+            if good and left:
+                raise HubError("the plan has unfinished steps: " + "; ".join(left))
+            self._set(task["id"], state="done" if good else "failed", question=None, note=text, seen=0)
+            self._say(task["id"], "agent", "result", text)
+            return task["id"]
+
+    # The agent's turns
+
+    def prompted(self, conversation: str) -> None:
+        """The user typed in the terminal, so an open question got its answer there."""
+        with self.write():
+            task = self.current(conversation)
+            if not task:
+                return
+            self._set(task["id"], busy=1, nudged=0)
+            if task["question"]:
+                self._set(task["id"], state="working", question=None)
+                self._say(task["id"], "hub", "note", "Answered in the terminal")
+
+    def used(self, conversation: str, model: str) -> None:
+        if not model:
+            return
+        with self.write():
+            self.db.execute("update task set model=? where conversation=?", (model, conversation))
+
+    def stopped(self, conversation: str, last_words: str) -> str | None:
+        """A turn that ends while the task is 'working' explained nothing: ask once, then tell the user."""
+        with self.write():
+            task = self.current(conversation)
+            if not task:
+                return None
+            unread = self.db.execute(
+                "select 1 from message where task=? and author='user' and delivered is null", (task["id"],)
+            ).fetchone()
+            if task["state"] != "working" or unread:
+                self._set(task["id"], busy=0)
+                return None
+            if not task["nudged"]:
+                self._set(task["id"], busy=1, nudged=1)
+                return NUDGE.format(id=task["id"])
+            self._set(task["id"], busy=0, state="quiet")
+            self._say(task["id"], "agent", "quiet", last_words or "The agent stopped and said nothing.")
+            return None
+
+    def listen(self, conversation: str, waiter: int) -> bool:
+        with self.write():
+            task = self.current(conversation)
+            if task:
+                self._set(task["id"], busy=0, waiter=waiter)
+            return bool(task)
+
+    def claim(self, conversation: str, waiter: int) -> str | None:
+        """The next message for an idle agent, '' when there is none, None when this waiter must go."""
+        with self.write():
+            task = self.current(conversation)
+            if not task or task["busy"] or task["waiter"] != waiter:
+                return None
+            row = self.db.execute(
+                "select * from message where task=? and author='user' and delivered is null and at<=?"
+                " order by id limit 1",
+                (task["id"], time.time()),
+            ).fetchone()
+            if not row:
+                return ""
+            self.db.execute("update message set delivered=? where id=?", (time.time(), row["id"]))
+            self._set(task["id"], busy=1, nudged=0, waiter=None)
+            if row["kind"] == "task":
+                earlier = self.db.execute(
+                    "select text from message where task=? and kind='earlier'", (task["id"],)
+                ).fetchone()
+                return (
+                    f"[agent-hub] The user started task {task['id']}, and you lead it. Report with the "
+                    f"agent-hub commands (agent-hub skill).\n\n{row['text']}"
+                    + (f"\n\n[agent-hub] {earlier['text']}" if earlier else "")
+                )
+            if not row["question"]:
+                return f"[agent-hub] The user wrote about task {task['id']}: {row['text']}"
+            asked = self.message(row["question"])["text"]
+            who = (
+                "Autopilot, which the user turned on for this task, took your recommendation"
+                if row["kind"] == "autopilot"
+                else "The user answered your question"
+            )
+            return f"[agent-hub] {who} in task {task['id']}.\nQuestion: {asked}\nAnswer: {row['text']}"
+
+    # The user
+
+    def answer(
+        self, task_id: int, question: int | None, text: str, kind: str = "answer", hold: float = 0
+    ) -> None:
+        """question is what the user saw; an answer to an older question must not count for a new one.
+
+        hold keeps the answer back for some seconds, so that undo() can still take it away.
+        """
+        text = text.strip()
+        if not text:
+            raise HubError("the answer is empty")
+        with self.write():
+            task = self.task(task_id)
+            if task["question"] != question:
+                raise HubError("the question changed, read the new one first")
+            self._say(task_id, "user", kind if question else "text", text, question=question, hold=hold)
+            self._set(task_id, state="working", question=None)
+
+    def undo(self, task_id: int) -> None:
+        with self.write():
+            last = self.db.execute(
+                "select * from message where task=? order by id desc limit 1", (task_id,)
+            ).fetchone()
+            if not last or last["author"] != "user" or not last["question"] or last["delivered"]:
+                raise HubError("too late, the agent already has the answer")
+            self.db.execute("delete from message where id=?", (last["id"],))
+            self.db.execute(
+                "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
+            )
+            self._set(task_id, state="asking", question=last["question"])
+            self._index(task_id)
+
+    def autopilot(self, task_id: int, on: bool) -> None:
+        with self.write():
+            self.task(task_id)
+            self._set(task_id, autopilot=time.time() if on else 0)
+
+    def pick(self, task: sqlite3.Row) -> tuple[str, float] | None:
+        """What autopilot will answer, and when. A question for the user only is never answered."""
+        if not task["autopilot"] or not task["question"]:
+            return None
+        asked = self.message(task["question"])
+        decisions = json.loads(asked["decisions"])
+        picks = brief.recommended(decisions)
+        if asked["guarded"] or not picks:
+            return None
+        return brief.compose(decisions, picks), max(asked["at"], task["autopilot"]) + AUTOPILOT
+
+    def steer(self) -> None:
+        """Take the recommended answers whose time is up."""
+        for task in self.db.execute("select * from task where state='asking' and autopilot>0").fetchall():
+            pick = self.pick(task)
+            if pick and pick[1] <= time.time():
+                try:
+                    self.answer(task["id"], task["question"], pick[0], "autopilot")
+                except HubError:
+                    continue  # the user was faster
+
+    def read(self, task_id: int) -> None:
+        with self.write():
+            self.task(task_id)
+            self._set(task_id, seen=1)
+
+    def continued(self, task_id: int, session: str, command: str) -> None:
+        """A new session starts an agent that knows nothing yet: its first message sends it to the task."""
+        with self.write():
+            self._set(
+                task_id,
+                state="working",
+                question=None,
+                session=session,
+                pane="",
+                conversation="",
+                busy=1,
+                nudged=0,
+                waiter=None,
+            )
+            self._read_all(task_id)
+            self._say(task_id, "hub", "resumed", f"Started {command}")
+            self._say(
+                task_id,
+                "user",
+                "resumed",
+                f"Continue this task. Run agent-hub resume {task_id} first and read what was said.",
+            )
+
+    def dismiss(self, task_id: int) -> None:
+        with self.write():
+            self.task(task_id)
+            self._set(task_id, state="failed", question=None, seen=1)
+            self._say(task_id, "user", "dismissed", "Closed in the hub", delivered=time.time())
+
+    # Reading
+
+    def task(self, task_id: int) -> sqlite3.Row:
+        row = self.db.execute("select * from task where id=?", (task_id,)).fetchone()
+        if not row:
+            raise HubError(f"no task {task_id}")
+        return row
+
+    def message(self, message_id: int) -> sqlite3.Row:
+        return self.db.execute("select * from message where id=?", (message_id,)).fetchone()
+
+    def tasks(self, ended_since: float) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "select * from task where state not in ('done','failed') or updated>? order by updated desc",
+            (ended_since,),
+        ).fetchall()
+
+    def messages(self, task_id: int) -> list[sqlite3.Row]:
+        return self.db.execute("select * from message where task=? order by id", (task_id,)).fetchall()
+
+    def changes(self, task_id: int) -> list[sqlite3.Row]:
+        return self.db.execute("select at, state from change where task=? order by at", (task_id,)).fetchall()
+
+    def ended(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "select * from task where state in ('done','failed') order by updated desc limit 50"
+        ).fetchall()
+
+    def find(self, text: str) -> list[sqlite3.Row]:
+        """Tasks with all the words, in any order and form. 'found' is the place, with marks around the words."""
+        number = re.fullmatch(r"#?(\d+)", text.strip())
+        first = (
+            self.db.execute("select *, '' found from task where id=?", (number[1],)).fetchall()
+            if number
+            else []
+        )
+        rows: list[sqlite3.Row] = []
+        words = stems(text)
+        # Without a result, the start of each word is enough: idempotent finds idempotency.
+        for query in (words, [word[: max(6, len(word) * 6 // 10)] for word in words]):
+            if words and not rows:
+                rows = self.db.execute(
+                    "select task.*, snippet(words, -1, char(2), char(3), '…', 16) found"
+                    " from words join task on task.id=words.rowid where words match ?"
+                    " order by bm25(words, 8, 4, 1, 3) limit 30",
+                    (" ".join(f'"{word}"*' for word in query),),
+                ).fetchall()
+        return first + [row for row in rows if not first or row["id"] != first[0]["id"]]
+
+    def similar(self, task_id: int) -> list[sqlite3.Row]:
+        """Tasks whose title and goal share at least two rare words with this one, the same repository first."""
+        task = self.task(task_id)
+        total = self.db.execute("select count(*) from words").fetchone()[0]
+        score: Counter[int] = Counter()
+        shared: Counter[int] = Counter()
+        for stem in stems(f"{task['title']} {task['goal']}")[:80]:
+            found = [
+                row[0]
+                for row in self.db.execute(
+                    "select rowid from words where words match ?", (f'{{title goal}} : "{stem}"*',)
+                )
+            ]
+            if len(stem) > 2 and found and len(found) <= max(3, total // 8):
+                score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
+                shared.update(found)
+        rows = [self.task(other) for other in score if other != task_id and shared[other] > 1]
+        return sorted(
+            rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == task["checkout"] else 1)
+        )
+
+    def recall(self, task_id: int, allowed: Callable[[sqlite3.Row], bool]) -> str:
+        """Tell the agent about earlier work. Words alone are often wrong, so the agent judges, not the user."""
+        rows = [row for row in self.similar(task_id) if allowed(row)][:3]
+        if not rows:
+            return ""
+        text = "\n".join(
+            [
+                (
+                    "Tasks with similar words, possibly not related. If one is, read it with agent-hub history NUMBER, "
+                    "use its decisions, and tell the user which task you used."
+                ),
+                *(
+                    f"- {row['id']} [{row['state']}] {row['title']}: {row['note']}".rstrip(": ")
+                    for row in rows
+                ),
+            ]
+        )
+        with self.write():
+            self._say(task_id, "hub", "earlier", text)
+        return text
+
+    def asking_in(self, session: str) -> bool:
+        return bool(
+            self.db.execute(
+                "select 1 from task where session=? and state in ('asking','quiet')", (session,)
+            ).fetchone()
+        )
+
+    # Internals, always inside write()
+
+    def _set(self, task_id: int, **values: Any) -> None:
+        if "state" in values:
+            self.db.execute(
+                "insert into change select ?,?,? where ? is not"
+                " (select state from change where task=? order by at desc, rowid desc limit 1)",
+                (task_id, time.time(), values["state"], values["state"], task_id),
+            )
+        columns = ", ".join(f"{name}=?" for name in values)
+        self.db.execute(
+            f"update task set {columns}, updated=? where id=?", (*values.values(), time.time(), task_id)
+        )
+
+    def _read_all(self, task_id: int) -> None:
+        """The agent reads the whole task next, so nothing in it has to be delivered again."""
+        self.db.execute(
+            "update message set delivered=? where task=? and author='user' and delivered is null",
+            (time.time(), task_id),
+        )
+
+    def _say(
+        self,
+        task_id: int,
+        author: str,
+        kind: str,
+        text: str,
+        *,
+        decisions: list[brief.Decision] | None = None,
+        question: int | None = None,
+        delivered: float | None = None,
+        guarded: bool = False,
+        hold: float = 0,
+    ) -> int:
+        cursor = self.db.execute(
+            "insert into message(task,at,author,kind,text,decisions,guarded,question,delivered)"
+            " values(?,?,?,?,?,?,?,?,?)",
+            (
+                task_id,
+                time.time() + hold,
+                author,
+                kind,
+                text,
+                json.dumps(decisions or []),
+                guarded,
+                question,
+                delivered,
+            ),
+        )
+        self._index(task_id)
+        return int(cursor.lastrowid or 0)
+
+    def _index(self, task_id: int) -> None:
+        task = self.task(task_id)
+        said = [
+            brief.render(json.loads(message["decisions"])) or message["text"]
+            for message in self.messages(task_id)
+            if message["author"] != "hub" and message["kind"] not in ("task", "resumed", "dismissed")
+        ]
+        self.db.execute("delete from words where rowid=?", (task_id,))
+        place = [Path(task["checkout"]).name, *json.loads(task["refs"])]
+        self.db.execute(
+            "insert into words(rowid,title,goal,body,place) values(?,?,?,?,?)",
+            (task_id, *map(fold, (task["title"], task["goal"], "\n".join(said), " ".join(place)))),
+        )

@@ -1,0 +1,127 @@
+"""The user's accounts: how to recognize them, whose projects they own, how to start an agent on them.
+
+The hub itself knows no account, launcher or router profile. They come from config.json.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agent_hub.store import Agent, HubError
+
+DEFAULT = "personal"
+# The folder that tells one account of an agent from another.
+FOLDER = {"claude": "CLAUDE_CONFIG_DIR", "pi": "PI_CODING_AGENT_SESSION_DIR"}
+
+
+@dataclass(frozen=True)
+class Config:
+    accounts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    launch: dict[str, str] = field(default_factory=dict)
+    projects: list[str] = field(default_factory=list)
+
+    def folders(self, kind: str) -> dict[str, Path]:
+        return {
+            name: Path(rules[kind]).expanduser() for name, rules in self.accounts.items() if rules.get(kind)
+        }
+
+    def account(self, kind: str, env: Mapping[str, str]) -> str:
+        used = env.get(FOLDER[kind])
+        folders = self.folders(kind)
+        for name, folder in folders.items():
+            if used and Path(used).is_relative_to(folder):
+                return name
+        return next((name for name in self.accounts if name not in folders), DEFAULT)
+
+    def owner(self, project: str, refs: list[str]) -> str:
+        """The account that owns the folder, its repository or a linked one; '' when no rule matches."""
+        home = Path(checkout(project))
+        for name, rules in self.accounts.items():
+            if any(home.is_relative_to(Path(folder).expanduser()) for folder in rules.get("folders", [])):
+                return name
+        for link in (git(project, "remote", "get-url", "origin"), *refs):
+            found = re.search(r"github\.com[:/]+([^/]+)/", link)
+            for name, rules in self.accounts.items():
+                if found and any(
+                    re.fullmatch(known, found[1], re.IGNORECASE) for known in rules.get("owners", [])
+                ):
+                    return name
+        return ""
+
+    def private(self, space: str) -> bool:
+        return bool(self.accounts.get(space, {}).get("private"))
+
+    def folders_with_code(self) -> list[Path]:
+        """The repositories in the project folders, where the user can start a task."""
+        roots = [Path(root).expanduser() for root in self.projects]
+        return sorted(
+            git.parent for root in roots for git in [root / ".git", *root.glob("*/.git")] if git.exists()
+        )
+
+    def closed(self, task: Mapping[str, Any] | sqlite3.Row, agent: Agent) -> bool:
+        """What an agent reads goes to its account's model; a private account's tasks stay on that account."""
+        return (
+            self.private(task["space"])
+            and agent.account != task["space"]
+            and (not agent.conversation or agent.conversation != task["conversation"])
+        )
+
+    def launcher(self, kind: str, account: str, router: str) -> str | None:
+        """The command that starts this kind of agent on this account with this router profile."""
+        base = f"{kind} {account}"
+        if router and f"{base} {router}" in self.launch:
+            return self.launch[f"{base} {router}"]
+        # The name ends up in a shell command.
+        if f"{base} *" in self.launch and re.fullmatch(r"[\w./:@-]+", router):
+            return self.launch[f"{base} *"].replace("*", router)
+        return self.launch.get(base)
+
+
+def git(project: str, *args: str) -> str:
+    try:
+        done = subprocess.run(
+            ["git", "-C", project, *args], check=False, capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def checkout(project: str) -> str:
+    """The main checkout, which is still there when a task's worktree is gone."""
+    common = git(project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return str(Path(common).parent) if common.endswith("/.git") else project
+
+
+def unsaved(project: str) -> int | None:
+    """Files that are not committed, or None when the folder is no repository."""
+    if not git(project, "rev-parse", "--git-dir"):
+        return None
+    return len(git(project, "status", "--porcelain").splitlines())
+
+
+def load() -> Config:
+    path = Path(os.environ.get("AGENT_HUB_CONFIG") or Path.home() / ".config/agent-hub/config.json")
+    try:
+        raw = json.loads(path.read_text())
+        accounts, launch, projects = raw.get("accounts", {}), raw.get("launch", {}), raw.get("projects", [])
+        if not all(isinstance(rules, dict) for rules in accounts.values()) or not all(
+            isinstance(command, str) for command in launch.values()
+        ):
+            raise ValueError("accounts holds objects and launch holds commands")
+        for rules in accounts.values():
+            for owner in rules.get("owners", []):
+                re.compile(owner)
+    except FileNotFoundError:
+        return Config()
+    except (OSError, ValueError, AttributeError, TypeError, re.error) as error:
+        raise HubError(f"cannot use {path}: {error}") from error
+    return Config(accounts, launch, projects)

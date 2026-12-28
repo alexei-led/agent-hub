@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" role="img" aria-labelledby="t d" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif" font-size="15">
+<title id="t">An answer starts the agent again</title>
+<desc id="d">The agent asks and stops. The question shows on your page. You answer. The agent continues.</desc>
+<style>
+svg{--card:#fff;--ink:#16181a;--dim:#5d6266;--line:#d5d8db;--work:#257de0;--you:#f47230}
+@media(prefers-color-scheme:dark){svg{--card:#18191b;--ink:#eceded;--dim:#a0a5aa;--line:#3a3e42;--work:#338ced;--you:#e76624}}
+.card{fill:var(--card);stroke:var(--line)}.h{fill:var(--ink);font-weight:600}.d{fill:var(--dim)}.ink{fill:var(--ink)}
+.go{animation:12s linear infinite}
+.ask{animation-name:ask}.back{animation-name:back}.q{animation-name:q}.yes{animation-name:yes}.yt{animation-name:yt}
+.stop{animation-name:stop;transform-box:fill-box;transform-origin:left}.on{animation-name:on;transform-box:fill-box;transform-origin:left}
+.s1{animation-name:s1}.s2{animation-name:s2}.s3{animation-name:s3}.s4{animation-name:s4}
+@keyframes ask{0%,6%{transform:none;opacity:0}8%{opacity:1}22%{transform:translateX(320px);opacity:1}24%,100%{transform:translateX(320px);opacity:0}}
+@keyframes back{0%,60%{transform:none;opacity:0}62%{opacity:1}74%{transform:translateX(-320px);opacity:1}76%,100%{transform:translateX(-320px);opacity:0}}
+@keyframes q{0%,22%{opacity:0}26%,72%{opacity:1}78%,100%{opacity:0}}
+@keyframes yes{0%,54%{fill:var(--card)}57%,100%{fill:var(--you)}}
+@keyframes yt{0%,54%{fill:var(--ink)}57%,100%{fill:#16181a}}
+@keyframes stop{0%,6%{transform:scaleX(0)}74%,100%{transform:none}}
+@keyframes on{0%,75%{transform:scaleX(0)}98%,100%{transform:none}}
+@keyframes s1{0%,24%{opacity:1}26%,98%{opacity:.4}100%{opacity:1}}
+@keyframes s2{0%,24%{opacity:.4}26%,49%{opacity:1}51%,100%{opacity:.4}}
+@keyframes s3{0%,49%{opacity:.4}51%,74%{opacity:1}76%,100%{opacity:.4}}
+@keyframes s4{0%,74%{opacity:.4}76%,98%{opacity:1}100%{opacity:.4}}
+@media(prefers-reduced-motion:reduce){.go{animation:none}}
+</style>
+<path d="M280 90H600" stroke="var(--line)" stroke-width="2"/>
+<rect class="card" x="20.5" y="20.5" width="260" height="140" rx="10"/>
+<text class="h" x="40" y="50">Agent</text><text class="d" x="40" y="74">Fix the sign-in test</text>
+<rect x="40" y="112" width="100" height="14" rx="3" fill="var(--work)"/>
+<rect class="go stop" x="142" y="112" width="60" height="14" rx="3" fill="var(--you)"/>
+<rect class="go on" x="204" y="112" width="56" height="14" rx="3" fill="var(--work)"/>
+<text class="d" x="40" y="146" font-size="13">works</text><text class="d" x="142" y="146" font-size="13">stopped</text><text class="d" x="204" y="146" font-size="13">works</text>
+<rect class="card" x="600.5" y="20.5" width="260" height="140" rx="10"/>
+<text class="h" x="620" y="50">Your page</text>
+<g class="go q"><text class="ink" x="620" y="84">Merge it?</text>
+<rect class="go yes" x="620.5" y="104.5" width="104" height="36" rx="7" fill="var(--you)" stroke="var(--you)"/><text class="go yt" x="672" y="128" text-anchor="middle" fill="#16181a">Yes</text>
+<rect class="card" x="736.5" y="104.5" width="104" height="36" rx="7"/><text class="ink" x="788" y="128" text-anchor="middle">No</text></g>
+<circle class="go ask" cx="280" cy="90" r="8" fill="var(--you)"/><circle class="go back" cx="600" cy="90" r="8" fill="var(--work)"/>
+<g class="ink"><text class="go s1" x="20" y="212">1. The agent asks and stops.</text><text class="go s2" x="250" y="212">2. You see the question.</text><text class="go s3" x="460" y="212">3. You answer.</text><text class="go s4" x="640" y="212">4. The agent continues.</text></g>
+</svg>

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "files": { "includes": ["agent_hub/page/**", "pi/**", "biome.json"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 110 },
+  "linter": {
+    "rules": {
+      "a11y": { "useSemanticElements": "off" },
+      "complexity": { "noImportantStyles": "off" },
+      "style": { "noDescendingSpecificity": "off" },
+      "correctness": { "noUndeclaredVariables": "error", "noUnusedVariables": "error" }
+    }
+  }
+}

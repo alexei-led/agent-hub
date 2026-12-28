@@ -1,0 +1,478 @@
+import http.client
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from agent_hub import brief, cli, config, hooks, term
+from agent_hub.config import Config
+from agent_hub.install import COMMAND, install
+from agent_hub.server import server
+from agent_hub.store import Agent, HubError, Store
+
+HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
+LEAD = Agent("claude", "S1", "P1", "conv-1")
+WORKER = Agent("claude", "S5", "P5", "conv-5", "work")
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_HUB_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AGENT_HUB_CONFIG", str(tmp_path / "config.json"))
+    store = Store()
+    store.register(LEAD)
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def task(store):
+    return store.start(LEAD, "Fix sign-in", "/work/app", [])
+
+
+def ask(store, task, text="Merge it?"):
+    store.need(LEAD, [brief.decision(text, "CI is green.", ["Yes (Recommended)", "No"])])
+    return store.task(task)["question"]
+
+
+def test_a_message_reaches_the_agent_that_has_the_task_once(store, task):
+    question = ask(store, task)
+    store.listen("conv-1", 10)
+    store.listen("conv-1", 11)
+    store.answer(task, question, "Yes")
+    assert store.claim("conv-1", 10) is None  # only the newest waiter
+
+    read, write = os.pipe()
+    os.close(read)
+    assert hooks.wait_for_user(store, "conv-1", write) is None  # nobody reads: the answer stays
+    os.close(write)
+
+    store.listen("conv-1", 12)
+    text = store.claim("conv-1", 12)
+    assert "Merge it?" in text and "Answer: Yes" in text
+    store.listen("conv-1", 13)
+    assert store.claim("conv-1", 13) == ""
+    store.prompted("conv-1")
+    store.answer(task, None, "Use the new API")
+    assert store.claim("conv-1", 13) is None  # a busy agent takes nothing
+    assert store.stopped("conv-1", "") is None  # the message goes before the silent-stop check
+
+    store.resume(Agent("pi", "S2", "P2", "conv-2"), task)
+    store.answer(task, None, "one more thing")
+    store.listen("conv-2", 20)
+    assert store.claim("conv-1", 13) is None
+    assert "one more thing" in store.claim("conv-2", 20)
+
+
+def hook_env(monkeypatch):
+    for name, value in (
+        ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ("CLAUDE_CODE_SESSION_ID", "conv-1"),
+        ("AGTERM_SESSION_ID", "S1"),
+        ("AGTERM_PANE_ID", "P1"),
+    ):
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize(
+    "then, accepted",
+    [("asks again", False), ("yes, merge", False), ("<task-notification> CI is green", True)],
+    ids=["new-question", "typed", "notification"],
+)
+def test_an_answer_counts_only_for_the_open_question_the_user_saw(store, task, monkeypatch, then, accepted):
+    seen = ask(store, task)
+    if then == "asks again":
+        ask(store, task, "Delete the branch?")
+    else:
+        hook_env(monkeypatch)
+        event = {"session_id": "conv-1", "hook_event_name": "UserPromptSubmit", "prompt": then}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+        assert hooks.claude(store) == 0
+    if accepted:
+        store.answer(task, seen, "Yes")
+    else:
+        with pytest.raises(HubError, match="question changed"):
+            store.answer(task, seen, "Yes")
+    assert bool([m for m in store.messages(task) if m["author"] == "user"]) is accepted
+
+
+def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
+    question = ask(store, task)
+    store.answer(task, question, "Yes", hold=60)
+    store.listen("conv-1", 10)
+    assert store.claim("conv-1", 10) == ""
+    store.undo(task)
+    assert store.task(task)["question"] == question
+    store.answer(task, question, "No")
+    assert "Answer: No" in store.claim("conv-1", 10)
+    with pytest.raises(HubError, match="too late"):
+        store.undo(task)
+
+
+@pytest.mark.parametrize(
+    "options, on, only_user, seconds, taken",
+    [
+        (["No", "Yes (Recommended) :: Squash"], True, False, 0, "Yes"),
+        (["No", "Yes (Recommended)"], True, False, 60, None),
+        (["No", "Yes (Recommended)"], False, False, 0, None),
+        (["No", "Yes (Recommended)"], True, True, 0, None),
+        (["No", "Yes"], True, False, 0, None),
+    ],
+    ids=["takes", "time-left", "off", "only-user", "no-recommendation"],
+)
+def test_autopilot_takes_only_what_the_user_let_it(
+    store, task, monkeypatch, options, on, only_user, seconds, taken
+):
+    monkeypatch.setattr("agent_hub.store.AUTOPILOT", seconds)
+    store.autopilot(task, on)
+    store.need(LEAD, [brief.decision("Merge it?", "CI is green.", options)], only_user)
+    store.steer()
+    assert [m["text"] for m in store.messages(task) if m["kind"] == "autopilot"] == ([taken] if taken else [])
+    assert store.task(task)["state"] == ("working" if taken else "asking")
+
+
+def test_a_brief_becomes_decisions_that_are_answered_together(store, task):
+    decisions = brief.parse("""One change, two questions.
+
+## Which fix?
+A retry sends one invoice twice.
+- it happens on Mondays
+- [ ] Add a key (Recommended) :: Safe to repeat.
+- [ ] Turn retries off
+---
+## Old rows too?
+40 rows are wrong.
+- [ ] Yes (Recommended)
+""")
+    assert [d["question"] for d in decisions] == ["Which fix?", "Old rows too?"]
+    assert "One change" in decisions[0]["context"] and "on Mondays" in decisions[0]["context"]
+    assert decisions[0]["options"][0] == {"text": "Add a key", "why": "Safe to repeat.", "pick": True}
+    assert (
+        brief.compose(decisions, ["Add a key", "No"])
+        == "1. Which fix?\n   Add a key\n2. Old rows too?\n   No"
+    )
+    with pytest.raises(HubError, match="no context"):
+        store.need(LEAD, [brief.decision("Merge it?", "", ["Yes"])])
+
+
+@pytest.mark.parametrize(
+    "text, found",
+    [
+        ("invoices duplicate", True),
+        ("ДУБЛИКАТОВ счёта", True),
+        ("idempotent keys", True),
+        ("billing 12", True),
+        ("#1", True),
+        ("invoice banana", False),
+        ('"(*', False),
+    ],
+    ids=[
+        "any-order",
+        "russian-forms",
+        "why-of-an-answer",
+        "repository-and-issue",
+        "number",
+        "one-word-missing",
+        "syntax",
+    ],
+)
+def test_find_reads_everything_that_was_said(store, text, found):
+    store.start(
+        LEAD, "Duplicate invoice", "/w/billing", ["https://github.com/o/r/issues/12"], goal="Дубликаты счетов"
+    )
+    store.need(
+        LEAD, [brief.decision("Which fix?", "A retry repeats it.", ["Key :: Needs an idempotency column"])]
+    )
+    assert [row["title"] for row in store.find(text)] == (["Duplicate invoice"] if found else [])
+
+
+def test_a_silent_stop_is_asked_about_once_and_then_shown_to_the_user(store, task):
+    assert "agent-hub need" in store.stopped("conv-1", "tests pass")
+    assert store.stopped("conv-1", "tests pass") is None
+    assert store.task(task)["state"] == "quiet"
+    assert store.messages(task)[-1]["text"] == "tests pass"
+
+
+def test_the_claude_hook_wakes_the_agent_with_the_answer(store, task, monkeypatch):
+    question = ask(store, task)
+    hook_env(monkeypatch)
+    child = subprocess.Popen(
+        [sys.executable, HUB, "claude-hook"], text=True, stdin=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    child.stdin.write(json.dumps({"session_id": "conv-1", "hook_event_name": "Stop"}))
+    child.stdin.close()
+    deadline = time.time() + 10
+    while store.task(task)["waiter"] is None and time.time() < deadline:
+        time.sleep(0.01)
+    store.answer(task, question, "Yes")
+    assert child.wait(10) == 2
+    assert "Answer: Yes" in child.stderr.read()
+
+
+STATUS_LINE = """
+⏺ Both parts are merged.
+
+  May I delete the three working copies?
+
+  ① ✅ Merged → ② ✅ Tasks closed →
+  ③ {mark} Clean up
+
+✻ Brewed for 58s · done 10:27 AM
+────────────────
+❯ {typed}
+────────────────
+  -- INSERT --
+"""
+
+
+@pytest.mark.parametrize(
+    "screen, waits",
+    [
+        (STATUS_LINE.format(mark="❓", typed=""), True),
+        (STATUS_LINE.format(mark="⏳", typed=""), False),
+        (STATUS_LINE.format(mark="❓", typed="") + "❯ yes\n⏺ Deleting them.\n", False),
+        ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3m 13s · done 10:30 AM\n───\n❯ \n", True),
+        ("⏺ Why did it fail? The token expired.\n\n✻ Crunched for 3s\n───\n❯ \n", False),
+        ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3s\n───\n❯ yes\n⏺ Opening it.\n", False),
+    ],
+    ids=[
+        "pending-decision",
+        "pending-work",
+        "answered-since",
+        "claude-question",
+        "question-answered-inline",
+        "claude-question-answered-since",
+    ],
+)
+def test_a_question_left_on_the_screen_is_found(screen, waits):
+    found = term.question_on(screen)
+    assert bool(found) is waits
+    if waits:
+        assert "?" in found
+
+
+@pytest.fixture
+def accounts(tmp_path, store):
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "accounts": {
+                    "personal": {"owners": ["me"]},
+                    "work": {
+                        "owners": ["acme(?:-labs)?"],
+                        "claude": "/h/.claude-work",
+                        "pi": "/h/pi/work",
+                        "private": True,
+                        "folders": [str(tmp_path / "local")],
+                    },
+                },
+                "projects": [str(tmp_path / "code")],
+                "launch": {
+                    "claude personal": "claude",
+                    "claude work": "claude-work",
+                    "claude work gpt": "claude-gpt",
+                    "pi work": "pi-work",
+                    "pi work *": "pi-work --model *",
+                },
+            }
+        )
+    )
+    return config.load()
+
+
+@pytest.mark.parametrize(
+    "kind, env, router, command",
+    [
+        ("claude", {}, "", "claude"),
+        ("claude", {"CLAUDE_CONFIG_DIR": "/h/.claude-work"}, "gpt", "claude-gpt"),
+        ("claude", {"CLAUDE_CONFIG_DIR": "/h/.claude-work"}, "new-profile", "claude-work"),
+        (
+            "pi",
+            {"PI_CODING_AGENT_SESSION_DIR": "/h/pi/work/--app--"},
+            "router/mixed",
+            "pi-work --model router/mixed",
+        ),
+        ("pi", {"PI_CODING_AGENT_SESSION_DIR": "/h/pi/work"}, "x; rm -rf ~", "pi-work"),
+        ("pi", {"PI_CODING_AGENT_SESSION_DIR": "/h/pi/worker"}, "router/mixed", None),
+    ],
+    ids=["default", "work-profile", "unknown-profile", "pi-model", "shell-injection", "sibling-folder"],
+)
+def test_an_agent_continues_on_its_account_and_router_profile(accounts, kind, env, router, command):
+    assert accounts.launcher(kind, accounts.account(kind, env), router) == command
+
+
+def test_the_repository_or_folder_decides_whose_work_it_is(accounts, tmp_path):
+    repository = str(tmp_path / "w")
+    subprocess.run(["git", "init", "-q", repository], check=True)
+    subprocess.run(
+        ["git", "-C", repository, "remote", "add", "origin", "git@github.com:Acme-Labs/app.git"], check=True
+    )
+    assert accounts.owner(repository, []) == "work"
+    assert accounts.owner(str(tmp_path / "local/docs"), []) == "work"
+    assert accounts.owner(str(tmp_path), ["app-5yj", "https://github.com/me/app/issues/3"]) == "personal"
+    assert accounts.owner(str(tmp_path), ["https://github.com/someone/app/issues/3"]) == ""
+
+
+def test_only_its_own_account_reads_a_private_task(accounts, store, monkeypatch, capsys):
+    store.register(WORKER)
+    task = str(store.start(WORKER, "Fix billing", "/w", [], "work"))
+
+    def run(conversation, pane, *args):
+        hook_env(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", conversation)
+        monkeypatch.setenv("AGTERM_PANE_ID", pane)
+        monkeypatch.setattr(sys, "argv", ["agent-hub", *args])
+        cli.main()
+        return "".join(capsys.readouterr())
+
+    assert "Fix billing" in run("conv-5", "P5", "history", task)
+    for args in (
+        ["peers"],
+        ["history", task],
+        ["history", "--find", "billing"],
+        ["resume", task],
+        ["start", "Fix billing again", "--goal", "Billing needs a fix"],
+    ):
+        assert "Fix billing" not in run("conv-1", "P1", *args)
+    assert store.task(int(task))["conversation"] == "conv-5"
+
+
+def node(session, status):
+    return {"id": session, "workspace_id": "W1", "name": "app", "workspace": "w", "status": status}
+
+
+@pytest.fixture
+def agterm(monkeypatch):
+    """The sessions that agterm has."""
+    sessions = {"S1": node("S1", "blocked"), "S9": node("S9", "blocked"), "S8": node("S8", "active")}
+    monkeypatch.setattr(term, "sessions", lambda: dict(sessions))
+    monkeypatch.setattr(term, "screen", lambda session: STATUS_LINE.format(mark="❓", typed=""))
+    return sessions
+
+
+@pytest.fixture
+def hub(store, agterm):
+    running = server(store, 0)
+    threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
+
+    def call(method, path, body=None, **headers):
+        link = http.client.HTTPConnection("127.0.0.1", running.server_port, timeout=5)
+        base = {"Content-Type": "application/json"} if body is not None else {}
+        link.request(
+            method,
+            path,
+            json.dumps(body) if body is not None else None,
+            {**base, **{k.replace("_", "-"): v for k, v in headers.items()}},
+        )
+        reply = link.getresponse()
+        return reply.status, reply.read()
+
+    yield call
+    running.shutdown()
+    running.server_close()
+
+
+def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_path):
+    state = json.loads(hub("GET", "/api/state")[1])
+    assert [t["title"] for t in state["now"]] == ["Fix sign-in"]
+    assert [(s["session"], "delete the three" in s["text"]) for s in state["sessions"]] == [("S9", True)]
+
+    (tmp_path / "config.json").write_text("{")
+    state = json.loads(hub("GET", "/api/state")[1])
+    assert "config.json" in state["trouble"] and state["now"]
+
+
+def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts, monkeypatch, tmp_path):
+    first = Agent("claude", "S7", "P7", "conv-7", "work", "gpt")
+    task = store.start(first, "Fix billing", str(tmp_path / "gone"), [], "work", str(tmp_path))
+    store.need(first, [brief.decision("Merge it?", "CI is green.", ["Yes"])])
+    store.answer(task, store.task(task)["question"], "Yes")
+    shown = next(t for t in json.loads(hub("GET", "/api/state")[1])["now"] if t["id"] == task)
+    assert (shown["needs"], shown["launch"]) == ("closed", "claude-gpt")
+
+    calls = []
+
+    def ctl(*args):
+        calls.append(args)
+        agterm["S20"] = node("S20", "active")
+        return "S20\n"
+
+    monkeypatch.setattr(term, "ctl", ctl)
+    assert [hub("POST", "/api/continue", {"task": task})[0] for _ in range(2)] == [200, 409]
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--cwd") + 1] == str(tmp_path)
+    assert calls[0][-1] == "/bin/zsh -lic claude-gpt"
+
+    store.register(Agent("claude", "S20", "P20", "conv-20", "work", "gpt"))
+    store.listen("conv-20", 30)
+    assert f"agent-hub resume {task}" in store.claim("conv-20", 30)
+    assert "CI is green." in cli.show(store.task(task), store, True)  # why it was asked, not only what
+    store.listen("conv-20", 31)
+    assert store.claim("conv-20", 31) == ""
+
+
+def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
+    hub, store, accounts, monkeypatch, tmp_path
+):
+    folder = tmp_path / "code/app"
+    (folder / ".git").mkdir(parents=True)
+    monkeypatch.setattr(Config, "owner", lambda *_: "work")
+    monkeypatch.setattr(term, "ctl", lambda *args: "S30\n")
+    store.start(WORKER, "Billing fails", "/w", [], "work", goal="Mondays only")
+    order = {"text": "Fix billing\nIt fails on Mondays", "project": str(folder), "launch": "claude work"}
+    assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # work is private
+    assert hub("POST", "/api/begin", {**order, "project": str(tmp_path)})[0] == 409
+    assert hub("POST", "/api/begin", order)[0] == 200
+
+    store.register(Agent("claude", "S30", "P30", "conv-30", "work"))
+    store.listen("conv-30", 40)
+    message = store.claim("conv-30", 40)
+    assert "It fails on Mondays" in message and "- 1 [working] Billing fails" in message
+    assert store.current("conv-30")["title"] == "Fix billing"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"Host": "evil.example:80"}, {"Origin": "https://evil.example"}, {"Content_Type": "text/plain"}],
+    ids=["host", "origin", "form-post"],
+)
+def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
+    question = ask(store, task)
+    body = {"task": task, "question": question, "text": "Yes"}
+    assert hub("POST", "/api/answer", body, **headers)[0] == 403
+    assert store.task(task)["question"] == question
+    if "Host" in headers:  # a name that points here must not read the tasks either
+        assert hub("GET", "/api/state", **headers)[0] == 403
+    assert hub("POST", "/api/answer", body)[0] == 200
+
+
+def test_install_keeps_the_settings_and_files_of_the_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = tmp_path / ".claude/settings.json"
+    settings.parent.mkdir()
+    theirs = {"hooks": [{"type": "command", "command": "other"}]}
+    settings.write_text(json.dumps({"model": "x", "hooks": {"Stop": [theirs]}}))
+    settings.chmod(0o640)
+    before = settings.read_text()
+
+    install(HUB, Config())
+    once = settings.read_text()
+    install(HUB, Config())
+    after = json.loads(once)
+    assert settings.read_text() == once and once.count(json.dumps(COMMAND)) == 3
+    assert after["model"] == "x" and after["hooks"]["Stop"][0] == theirs
+    assert settings.stat().st_mode & 0o777 == 0o640
+    assert [p.read_text() for p in settings.parent.glob("*.bak-*")] == [before]
+
+    mine = tmp_path / ".local/bin/agent-hub"
+    mine.unlink()
+    mine.write_text("mine")
+    with pytest.raises(HubError):
+        install(HUB, Config())
+    assert mine.read_text() == "mine"

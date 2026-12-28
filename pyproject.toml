@@ -1,0 +1,36 @@
+[project]
+name = "agent-hub"
+description = "A task inbox over the coding agents that run in agterm"
+readme = "README.md"
+license = "MIT"
+version = "0" # not a package: the version is in agent_hub/__init__.py
+# agterm runs the hooks with the Python 3.9 of macOS.
+requires-python = ">=3.9"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "actionlint-py",
+  "pyright",
+  "pytest",
+  "ruff",
+  "shellcheck-py",
+  "shfmt-py",
+  "zizmor; python_version >= '3.10'",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "SIM", "UP"]
+
+[tool.pyright]
+include = ["agent_hub", "scripts"]
