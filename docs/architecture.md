@@ -181,7 +181,32 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 | `server.py`, `page/` | The page and its API |
 | `term.py` | All calls to `agtermctl`, and the question on a screen |
 | `cli.py`, `install.py` | Commands and installation |
+| `log.py`                | The log for diagnosis                                                     |
+| `trace.py`, `doctor.py` | Reports from the log and the database. They only read.                    |
 | `pi/index.ts` | The Pi extension |
+
+## The log
+
+```mermaid
+flowchart LR
+  server[Server]:::core --> log[(log/DATE.jsonl)]:::store
+  cli[Commands<br/>and hooks]:::core --> log
+  pi[Pi extension]:::core --> log
+  page[Page]:::core -->|/api/log| server
+  log --> trace[trace and doctor]:::core
+  db[(hub.db)]:::store --> trace
+  trace --> report[Something is wrong]:::core --> agent[Agent]:::ext
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
+```
+
+The log is in files, not in a table: each write to the database makes the server build its state again, and the log must work when the database does not.
+
+One line is one event: `at`, `v`, `by`, `pid`, `what`, and if they apply `why` (a code), `task`, `q` (the message with the question), `msg`, `session` and numbers. `log.py` drops a value that is not a number or a code, so text and paths do not get in. A write that fails is silent: the log must not stop the hub.
+
+The store writes its events after the commit, so a change that was rolled back is not in the log. A loop writes the same fault at most one time each minute.
 
 ## Failures
 
@@ -202,4 +227,5 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
+- The log and the reports have no text. A kept screen has the text of a terminal; the hub keeps none for a `private` account.
 - `private` stops `agent-hub` commands from showing work tasks to a personal agent. It does not stop an agent that opens the database file.

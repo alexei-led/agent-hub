@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_hub import __version__, brief, cli, config, hooks, term
+from agent_hub import __version__, brief, cli, config, doctor, hooks, log, term, trace
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.server import Hub, View, server
@@ -28,6 +28,7 @@ WORKER = Agent("claude", "S5", "P5", "conv-5", "work")
 def store(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_HUB_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("AGENT_HUB_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setattr(log, "repeats", {})
     store = Store()
     store.register(LEAD)
     yield store
@@ -241,14 +242,24 @@ draft.write_text(
 """
 
 
+def logged(tmp_path):
+    return "".join(path.read_text() for path in (tmp_path / "home/log").glob("*.jsonl"))
+
+
 @pytest.mark.parametrize(
-    "draft, kind, as_user",
-    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", True)],
-    ids=["free-input", "draft", "autopilot"],
+    "draft, kind, as_user, private",
+    [
+        ("", "answer", True, False),
+        ("wait, ", "answer", False, False),
+        ("", "autopilot", True, False),
+        ("wait, ", "answer", False, True),
+    ],
+    ids=["free-input", "draft", "autopilot", "draft-private"],
 )
 def test_the_claude_hook_wakes_the_agent_with_the_answer(
-    store, task, monkeypatch, tmp_path, draft, kind, as_user
+    store, task, monkeypatch, tmp_path, draft, kind, as_user, private
 ):
+    (tmp_path / "config.json").write_text(json.dumps({"accounts": {"personal": {"private": private}}}))
     question = ask(store, task, "Merge it\nto main?")
     hook_env(monkeypatch)
     (tmp_path / "agtermctl").write_text(TERMINAL.format(python=sys.executable))
@@ -273,6 +284,13 @@ def test_the_claude_hook_wakes_the_agent_with_the_answer(
         "Answer: Yes  @README",
     ]
     assert (tmp_path / "draft").read_text() == draft
+    # The trace names the step; the screen is kept only when typing failed, and never for private work.
+    report = trace.report(task)
+    assert ("✓ typed" if as_user else "✗ typed     ") in report
+    screens = list((tmp_path / "home/screens").glob("*"))
+    assert bool(screens) is (not as_user and not private) and ("Screen: " in report) is bool(screens)
+    for text in ("Merge it", "README", "Fix sign-in", "/work/app", "wait,"):
+        assert text not in report + logged(tmp_path)
 
 
 STATUS_LINE = """
@@ -391,6 +409,11 @@ def accounts(tmp_path, store):
 )
 def test_an_agent_continues_on_its_account_and_router_profile(accounts, kind, env, router, command):
     assert accounts.launcher(kind, accounts.account(kind, env), router) == command
+
+
+def test_no_screen_is_kept_when_the_account_is_private_or_unknown(accounts):
+    assert accounts.secret("work") and accounts.secret("personal", "work") and accounts.secret("", "")
+    assert not accounts.secret("personal", "") and not Config().secret("", "")
 
 
 def test_the_repository_or_folder_decides_whose_work_it_is(accounts, tmp_path):
@@ -588,7 +611,7 @@ def test_the_user_can_track_a_session_that_already_runs(
     agterm["S7"] = session
     monkeypatch.setattr(term, "screen", lambda _: "")
     typed = []
-    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or free)
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or ("" if free else "draft"))
     if known:
         store.register(Agent("pi", "S7", "P7", "conv-7"))
     listed = [s for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"]
@@ -600,7 +623,7 @@ def test_the_user_can_track_a_session_that_already_runs(
 def test_the_user_can_answer_a_session_without_a_task(hub, agterm, monkeypatch):
     agterm["S7"] = runs("claude")
     typed = []
-    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or True)
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or "")
     seen = next(
         s["text"] for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"
     )
@@ -951,3 +974,139 @@ def test_install_keeps_the_settings_and_files_of_the_user(tmp_path, monkeypatch)
     with pytest.raises(HubError):
         install(HUB, Config())
     assert mine.read_text() == "mine"
+
+
+def need(store, only_user="", times=1):
+    for _ in range(times):
+        store.need(LEAD, [brief.decision("Merge it?", "CI is green.", ["Yes (Recommended)"])], only_user)
+
+
+def unread(store, task, waiter):
+    need(store)
+    store.answer(task, store.task(task)["question"], "Yes")
+    store.db.execute("update message set at=at-120")
+    store.listen("conv-1", waiter)
+
+
+@pytest.mark.parametrize(
+    "then, codes",
+    [
+        (lambda store, task: store.listen("conv-1", os.getpid()), []),
+        (lambda store, task: store.listen("conv-1", 99999999), ["waiter.dead"]),
+        # A turn that runs has no waiter: the one before it went.
+        (lambda store, task: [store.listen("conv-1", 99999999), store.prompted("conv-1")], []),
+        (lambda store, task: unread(store, task, os.getpid()), ["answer.stuck"]),
+        (lambda store, task: need(store, "cost", 6), ["autopilot.held"]),
+        # Marks without a reason are from a version before 0.2.1.
+        (lambda store, task: [need(store, "cost", 6), store.db.execute("update message set guarded=1")], []),
+        (lambda store, task: (Path.home() / ".claude/settings.json").write_text("{}"), ["hooks.claude"]),
+        (lambda store, task: log.failed("server.error", KeyError("x")), ["error.internal"]),
+        (lambda store, task: log.write("answer.notice", "draft", task=task), ["answer.notice"]),
+        (lambda store, task: log.write("answer.typed", task=task, msg=9), []),
+        # The user started a new conversation in the same terminal.
+        (
+            lambda store, task: [
+                store.listen("conv-1", 99999999),
+                store.register(Agent("claude", "S1", "P1", "conv-9")),
+            ],
+            [],
+        ),
+    ],
+    ids=[
+        "healthy",
+        "dead-waiter",
+        "busy",
+        "answer-stays",
+        "only-user",
+        "old-marks",
+        "no-hooks",
+        "error",
+        "notice",
+        "new-answer",
+        "new-conversation",
+    ],
+)
+def test_doctor_prints_only_what_differs(store, task, agterm, monkeypatch, tmp_path, then, codes):
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setattr(doctor, "MANAGED", tmp_path / "managed.json")
+    (tmp_path / "user/.claude").mkdir(parents=True)
+    (tmp_path / "user/.config/agterm").mkdir(parents=True)
+    (tmp_path / "user/.config/agterm/hooks.conf").write_text("on status agent-hub on-status")
+    install(HUB, Config())
+    agterm["S1"] = runs("claude")
+    then(store, task)
+    store.db.execute("update task set updated=updated-120")
+    report, differences = doctor.report(0, inside_server=True)
+    assert [line.split()[1] for line in report.splitlines() if line.startswith("✗")] == codes
+    assert differences == len(codes)
+    assert "Fix sign-in" not in report and "Merge it" not in report
+
+
+@pytest.mark.parametrize(
+    "then, end",
+    [
+        (lambda store, task: log.write("answer.typed", task=task, msg=2), "ends at typed: no turn followed"),
+        # The hook of an older version types the answer and writes no line.
+        (lambda store, task: log.write("turn.started", "hub", task=task), "complete"),
+        (lambda store, task: log.write("turn.started", "user", task=task), "ends at claimed: not typed"),
+    ],
+    ids=["no-turn", "old-hook", "typed-by-the-user"],
+)
+def test_trace_names_the_step_where_an_answer_stops(store, task, monkeypatch, then, end):
+    need(store)
+    store.listen("conv-1", 10)
+    store.answer(task, store.task(task)["question"], "Yes")
+    monkeypatch.setattr(os, "getpid", lambda: 99999999)  # the hook that took it is gone
+    store.claim("conv-1", 10)
+    then(store, task)
+    now = time.time() + 300
+    assert trace.Trace(store, task, log.read(), now).ways()[-1].endswith(f"→ {end}")
+
+
+def test_trace_says_when_the_agent_went_on_with_another_task(store, task):
+    store.finish(LEAD, "Done", True)
+    store.answer(task, None, "One more thing")
+    store.dismiss(task, True)
+    second = store.start(LEAD, "Next", "/work/app", [])
+    assert f"ends at answered: its conversation went on with task {second}" in trace.report(task)
+
+
+def test_the_log_never_stops_the_hub_and_forgets_old_days(store, task, tmp_path):
+    folder = tmp_path / "home/log"
+    today = next(folder.glob("*.jsonl"))
+    today.write_text('{"at": 1, "what": "cut')
+    assert log.read() == []
+    old = folder / "2000-01-01.jsonl"
+    old.write_text("")
+    os.utime(old, (0, 0))
+    today.unlink()
+    for _ in range(3):
+        log.failed("server.error", KeyError("a title"))
+    assert not old.exists()
+    assert [line["what"] for line in log.read()] == ["server.error"]  # a loop writes one line, not three
+    shutil.rmtree(folder)
+    folder.write_text("a file, so that no log can be written")
+    need(store)
+    assert store.task(task)["state"] == "asking"
+
+
+def test_something_is_wrong_gives_the_data_of_the_hub_and_no_text_of_the_task(
+    hub, store, task, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    need(store)
+    status, body = hub("POST", "/api/report", {"task": task, "expected": "The button\nstarts a test"})
+    found = json.loads(body)
+    assert (status, found["goal"]) == (200, "The button starts a test")
+    for part in (
+        "The button starts a test",
+        f"agent-hub trace {task}",
+        "agent-hub doctor",
+        "it waits for you",
+    ):
+        assert part in found["text"]
+    assert "Fix sign-in" not in found["text"] and "Merge it" not in found["text"]
+    # The page can say only codes: a message of an error can have the text of a task.
+    hub("POST", "/api/log", {"what": "page.error", "name": "Fix sign-in", "where": "/work/app"})
+    assert "Fix sign-in" not in logged(tmp_path) and "/work/app" not in logged(tmp_path)
+    assert log.read()[-1]["why"] == "Error"

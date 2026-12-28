@@ -1,4 +1,18 @@
 const $ = (id) => document.getElementById(id);
+
+// The log of the hub learns only codes from the page: never the text of a task.
+const tell = (what, more) =>
+  fetch("/api/log", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ what, ...more }),
+  }).catch(() => {});
+let faults = 0;
+function fault(error, where) {
+  if (faults++ < 5) tell("page.error", { name: error?.name, where });
+}
+addEventListener("error", (e) => fault(e.error, `page.js:${e.lineno}:${e.colno}`));
+addEventListener("unhandledrejection", (e) => fault(e.reason, /page\.js:\d+:\d+/.exec(e.reason?.stack)?.[0]));
 const el = (tag, set, ...inside) => {
   const node = document.createElement(tag);
   for (const [name, value] of Object.entries(set || {})) {
@@ -33,6 +47,7 @@ let chosen = location.hash.slice(1),
   shown = null,
   sent = null,
   dropping = "", // the task that the second click drops
+  wrong = "", // the task for which the user writes what they expected
   picks = {},
   current = 0, // the decision that the keys select in
   asking = "", // the question of "picks" and "current"
@@ -1022,7 +1037,9 @@ function header(x) {
               button("link", () => drop(""), "Keep"),
             ]
           : button("link", () => drop(key(x)), "Drop task")),
+      x.id && button("link", () => complain(wrong === key(x) ? "" : key(x)), "Something is wrong"),
     ),
+    wrong === key(x) && complaint(x),
     open &&
       x.autopilot > 0 &&
       !x.question &&
@@ -1036,6 +1053,47 @@ function header(x) {
 function drop(name) {
   dropping = name;
   drawTask();
+}
+function complain(name) {
+  wrong = name;
+  drawTask();
+  $("task").querySelector("[data-keep]")?.focus();
+}
+// The hub adds its own data to one sentence of the user, for an agent that corrects the hub.
+function complaint(x) {
+  const draft = `${key(x)}/wrong`;
+  const field = el(
+    "textarea",
+    {
+      rows: 1,
+      "data-keep": true,
+      "aria-label": "What did you expect?",
+      placeholder: "What did you expect? One sentence.",
+      oninput: () => {
+        drafts[draft] = field.value;
+        saved("drafts", JSON.stringify(drafts));
+      },
+      onkeydown: (e) => {
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        e.target.form.requestSubmit();
+      },
+    },
+    drafts[draft] || "",
+  );
+  const send = (e) => {
+    e.preventDefault();
+    const expected = field.value.trim();
+    if (!expected) return field.focus();
+    once(x, async () => {
+      const found = await post("report", { task: x.id, expected });
+      if (!found) return;
+      wrong = "";
+      drawTask();
+      compose({ ...found, draft });
+    });
+  };
+  return el("form", { class: "own", onsubmit: send }, field, el("button", { class: "plain send" }, "Report"));
 }
 function about(x) {
   const messages = x.messages || [],
@@ -1193,7 +1251,9 @@ function drawTask() {
     el("article", null, header(x), mainCard(x), about(x)),
   );
   if (lost)
-    for (const node of $("task").querySelectorAll(".card button, .card textarea, .bar button"))
+    for (const node of $("task").querySelectorAll(
+      ".card button, .card textarea, header button, header textarea",
+    ))
       node.disabled = true;
   tick();
 }
@@ -1233,15 +1293,28 @@ function draw(force) {
     drawn[0] = list;
   }
   // A redraw would break typing and dictation in the task.
-  if (force || (task !== drawn[1] && !document.activeElement?.dataset.say)) {
+  if (force || (task !== drawn[1] && !document.activeElement?.matches("[data-say], [data-keep]"))) {
     drawTask();
     drawn[1] = task;
+  }
+  shownNow();
+}
+// The trace of a question tells if the user could see it.
+const told = new Set();
+function shownNow() {
+  if (document.hidden) return;
+  const listed = tab === "now" && !find ? groups().flatMap((group) => group[2]) : [];
+  for (const x of [...listed, shown]) {
+    if (x?.needs !== "question" || told.has(x.question.id)) continue;
+    told.add(x.question.id);
+    tell("question.shown", { task: x.id, q: x.question.id });
   }
 }
 function open(to, replace) {
   chosen = to;
   sent = null;
   dropping = "";
+  wrong = "";
   current = 0;
   if (location.hash.slice(1) !== to)
     history[replace ? "replaceState" : "pushState"](
@@ -1498,6 +1571,7 @@ $("find").onkeydown = (e) => {
 // A new task. The page guesses the fields from the text. "over" has the fields that the user changed.
 let setup = null,
   over = {},
+  report = null, // the report of a fault, which fills the window in place of the draft
   picker = "",
   words = "", // in the search field of a picker
   starting = false;
@@ -1739,14 +1813,23 @@ function fill() {
   $("start").disabled = starting || !!g.fault;
 }
 const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
-async function compose() {
+async function compose(found) {
   if ($("new").open) return;
+  if (found) {
+    report = { ...found, kept: over };
+    over = { also: [], team: false };
+    $("text").value = found.text;
+  }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
+  // A report opens at its first line, which has the sentence of the user.
+  const at = found ? 0 : $("text").value.length;
   $("text").focus();
-  $("text").setSelectionRange(-1, -1);
+  $("text").setSelectionRange(at, at);
+  $("text").scrollTop = found ? 0 : $("text").scrollHeight;
   try {
     setup = await (await fetch("/api/start")).json();
+    if (report) over.project ??= setup.projects.find((p) => p.path.endsWith("/agent-hub"))?.name || "";
     fill();
   } catch {
     $("plan").textContent = "No connection to the hub.";
@@ -1755,13 +1838,13 @@ async function compose() {
 $("text").value = saved("new");
 markDraft();
 $("text").oninput = () => {
-  saved("new", $("text").value);
+  if (!report) saved("new", $("text").value);
   markDraft();
   picker = words = "";
   fill();
 };
 $("pilot").onchange = fill;
-$("add").onclick = compose;
+$("add").onclick = () => compose();
 for (const id of ["new", "help"]) {
   $(id).onmousedown = (e) => e.target === $(id) && $(id).close();
   $(id).querySelector(".leave").onclick = () => $(id).close();
@@ -1773,6 +1856,11 @@ $("new").oncancel = (e) => {
 };
 $("new").onclose = () => {
   picker = words = "";
+  if (report) {
+    over = report.kept;
+    report = null;
+    $("text").value = saved("new");
+  }
   if (history.state?.dialog) history.back();
 };
 $("new").querySelector("form").onsubmit = async (e) => {
@@ -1789,15 +1877,21 @@ $("new").querySelector("form").onsubmit = async (e) => {
     workspace: g.workspace,
     team: g.team,
     autopilot: $("pilot").checked,
+    goal: report?.goal,
   });
   starting = false;
   if (!begun) return fill();
-  saved("project", g.project);
   saved(`launch ${g.home || ""}`, g.launch);
-  saved("new", "");
-  $("text").value = "";
+  if (report) {
+    delete drafts[report.draft];
+    saved("drafts", JSON.stringify(drafts));
+  } else {
+    saved("project", g.project);
+    saved("new", "");
+    $("text").value = "";
+    over = {};
+  }
   $("pilot").checked = false;
-  over = {};
   markDraft();
   tab = "now";
   // The entry of the dialog in the history becomes the entry of the task.
@@ -1834,6 +1928,7 @@ addEventListener("keydown", (e) => {
   if (e.target.matches?.("input, textarea, select")) {
     if (e.key === "Escape") {
       if (e.target.id === "find") clearFind();
+      if (e.target.matches("[data-keep]")) wrong = "";
       e.target.blur();
       draw(true);
     }

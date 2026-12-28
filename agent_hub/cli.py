@@ -7,16 +7,17 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import sys
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-from agent_hub import __version__, brief, config, hooks, term
+from agent_hub import __version__, brief, config, doctor, hooks, log, term, trace
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store
+from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
 
 NAME = "agent-hub"
 URL = f"http://127.0.0.1:{PORT}/"
@@ -108,8 +109,21 @@ def follow_updates(hub: Hub, port: int) -> None:
     while not updated():
         time.sleep(2)
     with hub.view.acting:  # no action of the user in agterm is half done
+        log.write("server.updating")
         hub.view.stop()
         os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
+
+
+def log_thread_faults() -> None:
+    """A thread of the server that dies says so only in a terminal that nobody reads."""
+    print_it = threading.excepthook
+
+    def hook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_value:
+            log.failed("server.error", args.exc_value)
+        print_it(args)
+
+    threading.excepthook = hook
 
 
 def open_hub() -> None:
@@ -185,6 +199,9 @@ def parser() -> argparse.ArgumentParser:
     history.add_argument("task", type=int, nargs="?")
     history.add_argument("--find")
     add("peers", "List the open tasks.")
+    way = add("trace", "Show the way of each question and answer of a task, and where it stops.")
+    way.add_argument("task", type=int)
+    add("doctor", "Show what is not as it must be, and numbers for the last week. Ends with 1 if so.")
     add("open", "Show the hub in agterm.")
     serve = add("serve", "Run the server.")
     serve.add_argument("--port", type=int, default=PORT)
@@ -205,6 +222,13 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "open":
         open_hub()
         return 0
+    if args.command == "trace":  # reads only, thus also when the database cannot be written
+        print(trace.report(args.task))
+        return 0
+    if args.command == "doctor":
+        text, differences = doctor.report(PORT)
+        print(text)
+        return 1 if differences else 0
     store = Store()
     if args.command == "claude-hook":
         return hooks.claude(store)
@@ -215,6 +239,8 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "serve":
         print(f"agent-hub on http://127.0.0.1:{args.port}/")
         hub = server(store, args.port)
+        log.write("server.started", port=args.port)
+        log_thread_faults()
         hub.view.start()
         threading.Thread(target=follow_updates, args=(hub, args.port), daemon=True).start()
         hub.serve_forever()
@@ -279,11 +305,34 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def locked_out(error: Exception) -> bool:
+    """This process may not write the database."""
+    if isinstance(error, sqlite3.OperationalError):
+        return "readonly" in str(error) or "unable to open" in str(error)
+    return isinstance(error, PermissionError) and str(error.filename).startswith(str(log.home()))
+
+
 def main() -> int:
+    args = parser().parse_args()
+    log.by = {"serve": "server", "claude-hook": "hook", "pi-hook": "hook", "on-status": "status"}.get(
+        args.command, "command"
+    )
     try:
-        return run(parser().parse_args())
+        return run(args)
     except (HubError, term.TerminalError) as error:
+        what = "command.refused" if isinstance(error, HubError) else "command.error"
+        log.failed(what, error, task=getattr(args, "task", 0) or 0, call=args.command)
         print(f"agent-hub: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
+    except Exception as error:
+        log.failed("command.error", error, call=args.command)
+        if not locked_out(error):
+            raise
+        print(
+            f"agent-hub: cannot write {trace.short(database())}: {error}. "
+            "In the sandbox of an agent, run this command outside the sandbox.",
+            file=sys.stderr,
+        )
+        return 1

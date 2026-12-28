@@ -171,6 +171,41 @@ An agent can leave a question to you, but it must give one of these reasons. The
 
 The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
 
+## Something is wrong
+
+The hub keeps a log of what it did. From this log, an agent can find a fault of the hub and correct it.
+
+```mermaid
+flowchart LR
+  push[Something is wrong<br/>on a task]:::up --> say[You write what<br/>you expected]:::up
+  say --> window[New task window with<br/>trace and doctor]:::core
+  window -->|Start| agent[An agent in the<br/>agent-hub repository]:::ext
+  agent --> test[A test that shows<br/>the fault, then the fix]:::ext
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+Open the task where you saw the fault, push "Something is wrong" and write one sentence. The window has your sentence and the data of the hub. Read the text before you push "Start". The page selects the repository `agent-hub` if it is in your project folders.
+
+`agent-hub trace 12` shows the way of each question and message of task 12, and the step where it stops:
+
+```
+question 41 · 12-28 12:00:03 · 1 decision, with a recommendation
+  ✓ asked     12-28 12:00:03  +0.0 s
+  ✓ shown     12-28 12:00:04  +1.0 s       on the page
+  ✓ answered  12-28 12:03:10  +3 min 6 s   by you on the page
+  ✓ claimed   12-28 12:03:10  +0.2 s       by process 4412
+  ✗ typed     12-28 12:03:12  +1.6 s       not typed: the input of the terminal had a draft. ...
+```
+
+`agent-hub doctor` compares what must be so with what is so. It prints only what differs: a code, the expected and the actual value, a command that shows it and the place in the code. Then it gives numbers for the last 7 days. It ends with 1 if something differs.
+
+The log is in `~/.local/state/agent-hub/log`, one file for each day, for 14 days. It has only numbers, codes and times: no text of a task and no name of a project. The reports have the same limit.
+
+One file has text. If the hub cannot type your answer, it keeps the last 60 lines of that terminal in `~/.local/state/agent-hub/screens` for 7 days. A report gives only the path of the file. The hub does not keep the screen for an account with `private`.
+
 ## Commands
 
 The agents use most commands. You use these:
@@ -181,6 +216,8 @@ The agents use most commands. You use these:
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |
+| `agent-hub trace 12` | Shows where the way of an answer stops |
+| `agent-hub doctor` | Shows what is not as it must be |
 
 ## Accounts and routers
 
@@ -256,4 +293,6 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
 | A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
 
-Data is in `~/.local/state/agent-hub/hub.db`. Only your user can read this file.
+For a different problem, type `agent-hub doctor`.
+
+Data is in `~/.local/state/agent-hub`: the database `hub.db`, the log and the kept screens. Only your user can read these files.

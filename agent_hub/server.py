@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from agent_hub import __version__, brief, config, term
+from agent_hub import __version__, brief, config, doctor, log, term
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
@@ -255,6 +255,7 @@ class View:
                         if json.loads(line).get("kind") not in QUIET:
                             self.moved.set()
             except (term.TerminalError, OSError, ValueError, AttributeError) as error:
+                log.failed("agterm.error", error, call="events")
                 print(f"agterm events: {type(error).__name__}", file=sys.stderr)
                 self.stop()
             pause = 1.0 if time.time() - started > 60 else min(pause * 2, 60.0)
@@ -283,6 +284,7 @@ class View:
                     self.stale = True  # some things change with time only, and config.json can change
                 self.current()
             except Exception as error:  # noqa: BLE001 (without this thread, the page gets no news)
+                log.failed("server.error", error)
                 print(f"{type(error).__name__}: {error}", file=sys.stderr)
             # A large state takes long to build: many writes must not keep the Mac busy with it.
             time.sleep(max(LOOK, 3 * (time.time() - started)))
@@ -566,7 +568,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [TEAM] if body.get("team") else []
     space = accounts.owner(folder, []) or account
-    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more))
+    goal = str(body.get("goal") or "")
+    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
         store.works_in(task, config.checkout(path), path, "")
     store.recall(task, lambda row: not accounts.closed(row, agent))
@@ -586,7 +589,12 @@ def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
         raise HubError("the agent works now, try again when its turn ends")
     if new and kind == "pi" and not store.agent_in(pane):
         raise HubError("this Pi does not know the hub yet: type /reload in its terminal")
-    if not term.enter(session, pane, text, tries=5):
+    if why := term.enter(session, pane, text, tries=5):
+        accounts, known = config.load(), store.agent_in(pane)
+        owner = accounts.owner(node["cwd"], []) if node.get("cwd") else ""
+        secret = accounts.secret(owner, known.account if known else "")
+        screen = "" if secret else term.keep(session, pane, 0)
+        log.write("track.refused" if new else "say.refused", why, session=session, screen=screen)
         raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
 
 
@@ -634,7 +642,9 @@ def still_asks(session: str, seen: str | None) -> None:
         raise HubError("the question changed, read the new one first")
 
 
-def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[str, Any]:
+def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int = PORT) -> dict[str, Any]:
+    if name == "report":
+        return doctor.ask_for_fix(int(body["task"]), str(body["expected"]), port)
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
@@ -674,11 +684,34 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread) -> dict[s
     return {}
 
 
+def number(asked: Any) -> int:
+    """The task that a request is about, for the log. The request can be anything."""
+    task = asked.get("task") if isinstance(asked, dict) else 0
+    return task if isinstance(task, int) else 0
+
+
+def page_said(body: dict[str, Any]) -> None:
+    """What only the page knows: that it showed a question, and its own errors."""
+    if body["what"] == "question.shown":
+        log.write("question.shown", task=int(body["task"]), q=int(body["q"]), by="page")
+    elif body["what"] == "page.error":
+        name, where = str(body.get("name")), str(body.get("where"))
+        log.write(
+            "page.error",
+            name if re.fullmatch(r"[A-Za-z]*Error", name) else "Error",
+            where=where if re.fullmatch(r"page\.js:\d+:\d+", where) else "",
+            by="page",
+            every=60,
+        )
+
+
 class Hub(ThreadingHTTPServer):
     view: View
 
     def handle_error(self, request: Any, client_address: Any) -> None:
-        if not isinstance(sys.exc_info()[1], ConnectionError):  # a page that goes away is no error
+        error = sys.exc_info()[1]
+        if error and not isinstance(error, ConnectionError):  # a page that goes away is no error
+            log.failed("server.error", error)
             super().handle_error(request, client_address)
 
 
@@ -774,6 +807,7 @@ def server(store: Store, port: int = PORT) -> Hub:
             except HubError as error:
                 return self._json(409, {"error": str(error)})
             except (TypeError, ValueError) as error:
+                log.failed("server.error", error)
                 return self._json(400, {"error": f"bad request: {error}"})
             body = encode(value)
             self._tagged(etag(body), body)
@@ -790,18 +824,27 @@ def server(store: Store, port: int = PORT) -> Hub:
             if not self._local() or self.headers.get("Content-Type") != "application/json":
                 return self._json(403, {"error": "not from the hub page"})
             name = self.path.removeprefix("/api/")
+            started, asked = time.time(), {}
             try:
                 asked = json.loads(body)
+                if name == "log":
+                    page_said(asked)
+                    return self._json(200, {})
                 # A connection for each request: a slow agterm must not hold the connection of the snapshot.
                 with view.acting if name in TERMINAL else nullcontext(), closing(Store(store.path)) as own:
-                    done = act(own, name, asked, view.read_tree)
+                    done = act(own, name, asked, view.read_tree, hub.server_port)
                 if name in TERMINAL:
                     view.read_tree()
+                    session = str(asked.get("session") or "")
+                    log.write("action.done", name, session=session, ms=int((time.time() - started) * 1000))
                 view.stale = True
                 view.current()  # the page asks next, and it must see what this action did
             except (HubError, term.TerminalError) as error:
+                what = "action.refused" if isinstance(error, HubError) else "action.failed"
+                log.failed(what, error, task=number(asked), call=name)
                 return self._json(409, {"error": str(error)})
             except (KeyError, TypeError, ValueError) as error:
+                log.failed("server.error", error, task=number(asked), call=name)
                 return self._json(400, {"error": f"bad request: {error}"})
             self._json(200, done)
 

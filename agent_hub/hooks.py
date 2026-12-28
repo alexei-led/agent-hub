@@ -9,10 +9,19 @@ import sys
 import time
 from pathlib import Path
 
-from agent_hub import config, term
-from agent_hub.store import Agent, Store
+from agent_hub import config, log, term
+from agent_hub.store import FROM_USER, Agent, HubError, Store
 
 POLL = 0.5
+# How a prompt begins says who wrote it. The log keeps only this name, never the prompt.
+SOURCES = (
+    ("[agent-hub] Autopilot", "autopilot"),
+    (FROM_USER, "hub"),
+    ("<task-notification>", "background"),
+    ("[SYSTEM NOTIFICATION", "notice"),
+    ("<cross-session-message", "peer"),
+    ("<agent-message", "peer"),
+)
 
 
 def here(kind: str, conversation: str, router: str = "") -> Agent | None:
@@ -41,6 +50,9 @@ def wait_for_user(store: Store, conversation: str, fd: int) -> str | None:
         if text is None or text:
             return text
         time.sleep(POLL)
+    why = "parent_gone" if os.getppid() != parent else "reader_gone"
+    if task := store.current(conversation):
+        log.write("waiter.ended", why, task=task["id"])
     return None
 
 
@@ -74,8 +86,14 @@ def claude(store: Store) -> int:
     store.register(agent)
     if name == "UserPromptSubmit":
         prompt = str(event.get("prompt") or "").lstrip()
-        if not prompt.startswith(("<task-notification>", "[SYSTEM NOTIFICATION")):
-            store.prompted(agent.conversation)
+        source = next((name for start, name in SOURCES if prompt.startswith(start)), "user")
+        task = store.current(agent.conversation)
+        if not task:  # did the user act in a session that the page showed as blocked?
+            log.write("prompt.submitted", source, session=agent.session)
+        if source not in ("notice", "background"):
+            store.prompted(agent.conversation, source)
+        elif task:
+            log.write("turn.started", source, task=task["id"])
         return 0
     if name == "SessionStart" and event.get("source") == "compact":
         return 0
@@ -86,16 +104,31 @@ def claude(store: Store) -> int:
         text = store.stopped(agent.conversation, words, term.asks(words))
     if not text:
         text = wait_for_user(store, agent.conversation, sys.stderr.fileno())
-        if not text or entered(agent, text):
+        if not text or entered(agent, text, store):
             return 0
     print(text, file=sys.stderr, flush=True)
     return 2
 
 
-def entered(agent: Agent, text: str) -> bool:
+def entered(agent: Agent, text: str, store: Store) -> bool:
     try:
-        return term.enter(agent.session, agent.pane, text)
+        why = term.enter(agent.session, agent.pane, text)
     except term.TerminalError:
+        why = "agterm"
+    if not why:
+        log.write("answer.typed", "", **store.claimed)
+        return True
+    task = store.claimed["task"]
+    screen = term.keep(agent.session, agent.pane, task) if shareable(store, task, agent) else ""
+    log.write("answer.notice", why, screen=screen, **store.claimed)
+    return False
+
+
+def shareable(store: Store, task: int, agent: Agent) -> bool:
+    """An agent reads the report of a fault, so the screen of a private task is not kept."""
+    try:
+        return not config.load().secret(store.task(task)["space"], agent.account)
+    except HubError:
         return False
 
 
@@ -118,7 +151,7 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
     elif action == "listen":
         text = wait_for_user(store, conversation, sys.stdout.fileno())
         if text:
-            print(json.dumps({"from": "user", "text": text}), flush=True)
+            print(json.dumps({"from": "user", "text": text, **store.claimed}), flush=True)
     return 0
 
 
@@ -128,11 +161,14 @@ def on_status(store: Store) -> int:
     if os.environ.get("AGT_EVENT_STATUS") != "completed" or not session:
         return 0
     try:
-        if not store.asking_in(session) and not term.question_on(term.screen(session)):
+        why = "task" if store.asking_in(session) else ""
+        if not why and not term.question_on(term.screen(session)):
             return 0
         # The user may have started another turn while this ran.
         if term.sessions().get(session, {}).get("status") != "active":
             term.mark_blocked(session)
+            log.write("session.blocked", why or "screen", session=session)
     except term.TerminalError as error:
+        log.failed("agterm.error", error, call="on-status")
         print(error, file=sys.stderr)
     return 0
