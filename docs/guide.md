@@ -97,7 +97,7 @@ Push "New task" or the key `n` on each view. Write what must be done in plain te
 | Workers | Only for a team: the agent of the workers. If you select none, the lead decides. For a private repository, only agents of its account |
 | agterm workspace | The workspace of the repository, also for a team. agterm creates a workspace that does not exist |
 
-Below the text, the page shows a maximum of three tasks with similar words, open or finished. Push one to read it. Your text stays as a draft.
+When you stop to write, the window shows a maximum of three tasks with similar words, open or finished: below "Start", or above it on a phone. Push one to open it. Your text stays as a draft.
 
 The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
 

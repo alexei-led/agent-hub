@@ -9,7 +9,7 @@
 - In the window for a new task, `Esc` in a list closes only the list, and a list of repositories stays at its position after a selection.
 - The session of a task from the page gets a short English name in agterm. The agent gives it with the new command `agent-hub name`.
 - A team starts in the agterm workspace of its repository, not in a new one.
-- While you write a new task, the page shows similar tasks below the text.
+- While you write a new task, the window shows similar tasks. Select one to open it in place of a second task.
 - For a team, the new field "Workers" selects the agent of the workers. Without it, the lead decides.
 
 ## 0.4.1 (2026-12-28)
