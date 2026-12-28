@@ -144,8 +144,10 @@ function groups() {
   ].filter((group) => group[2].length);
 }
 const waiting = () => groups().flatMap(([id, , all]) => (id === "call" || id === "results" ? all : []));
-const listed = () => tab === "done" || find;
-const order = () => (listed() ? rows.tasks.filter(mine) : groups().flatMap((group) => group[2]));
+// A search finds the text. The state knows if an open task waits for the user.
+const results = () =>
+  rows.tasks.filter(mine).map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id), found: x.found }));
+const order = () => (find ? results() : tab === "done" ? rows.tasks : groups().flatMap((group) => group[2]));
 
 // Text from agents becomes nodes, never markup.
 function inline(text) {
@@ -438,7 +440,7 @@ function foundRows() {
   return [
     heading(
       "",
-      `${count(all.length, "result")} for “${find}”`,
+      `${all.length < 30 ? "" : "First "}${count(all.length, "result")} for “${find}”`,
       null,
       button("link", clearFind, "Clear ", kbd("Esc")),
     ),
