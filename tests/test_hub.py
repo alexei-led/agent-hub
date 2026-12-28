@@ -477,8 +477,9 @@ def hub(running):
         ({"Sec-Fetch-Site": "cross-site"}, 403),
         ({"Origin": "https://evil.example"}, 403),
         ({"Host": "evil.example"}, 403),
+        ({"Host": "127.0.0.1:50000", "Origin": "http://127.0.0.1:50000"}, 200),
     ],
-    ids=["page", "image", "other-site", "origin", "host"],
+    ids=["page", "image", "other-site", "origin", "host", "forwarded"],
 )
 def test_only_the_page_gets_a_stream_and_only_a_few(running, headers, status):
     links, replies = [], []
@@ -810,8 +811,13 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
 
 @pytest.mark.parametrize(
     "headers",
-    [{"Host": "evil.example:80"}, {"Origin": "https://evil.example"}, {"Content_Type": "text/plain"}],
-    ids=["host", "origin", "form-post"],
+    [
+        {"Host": "evil.example:80"},
+        {"Origin": "https://evil.example"},
+        {"Origin": "http://localhost:3000"},
+        {"Content_Type": "text/plain"},
+    ],
+    ids=["host", "origin", "other-local-app", "form-post"],
 )
 def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
     question = ask(store, task)
@@ -821,6 +827,13 @@ def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
     if "Host" in headers:  # a name that points here must not read the tasks either
         assert hub("GET", "/api/state", **headers)[0] == 403
     assert hub("POST", "/api/answer", body)[0] == 200
+
+
+def test_the_page_answers_through_a_forwarded_port(hub, store, task):
+    forwarded = {"Host": "localhost:50000", "Origin": "http://localhost:50000"}
+    body = {"task": task, "question": ask(store, task), "text": "Yes"}
+    assert hub("GET", "/api/state", **forwarded)[0] == 200
+    assert hub("POST", "/api/answer", body, **forwarded)[0] == 200
 
 
 def test_open_replaces_the_server_of_the_version_before_an_update(store, agterm, monkeypatch, tmp_path):

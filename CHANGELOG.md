@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 (2026-12-28)
+
+- The page operates in the agterm application on an iPhone and on a second Mac. Before, it showed only `not from this Mac`.
+
 ## 0.3.1 (2026-12-28)
 
 - In a row with many repositories, "Autopilot on" does not cover their names any more.

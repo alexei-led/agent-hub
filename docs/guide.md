@@ -40,7 +40,7 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 | `d` | Show finished tasks |
 | `?` | Show all keys |
 
-You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. To speak a text, use the dictation of the Mac or the iPhone.
+You can undo an answer for 3 seconds. The same page operates in the agterm application on an iPhone. Open the hub session there. agterm brings the page to the iPhone through its SSH connection, thus you set up nothing more. To speak a text, use the dictation of the Mac or the iPhone.
 
 ## New task
 
