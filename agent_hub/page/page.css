@@ -880,11 +880,12 @@ dialog .titlebar {
   color: var(--dim);
   align-self: center;
 }
-/* The space is there before the tasks are, thus nothing moves when they come. */
+/* Below "Start", at the lower edge of the window, thus the tasks move nothing when they come. */
 #similar {
-  min-height: 122px;
-  padding: 0 18px 10px;
+  padding: 12px 18px 10px;
+  border-top: 1px solid var(--line);
 }
+#similar:empty,
 #picks:not([hidden]) ~ #similar {
   display: none;
 }
@@ -964,9 +965,6 @@ input[type="checkbox"] {
   }
   .choices button {
     padding: 10px 8px;
-  }
-  #similar {
-    min-height: 158px;
   }
   #similar button {
     min-height: 40px;
@@ -1067,9 +1065,10 @@ input[type="checkbox"] {
     min-height: 100%;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
-  /* "Start" is at the lower edge, thus the tasks move nothing. */
+  /* Here "Start" is at the lower edge, and the tasks are above it. */
   #similar {
-    min-height: 0;
+    padding-top: 0;
+    border: 0;
   }
   #send {
     margin-top: auto;

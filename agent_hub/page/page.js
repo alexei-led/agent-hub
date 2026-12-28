@@ -1845,6 +1845,10 @@ function findSimilar(path) {
     if (path === similar) drawSimilar(found);
   }, 700);
 }
+// The order for the Tab key is the order on the screen. page.css has the same condition for the full screen.
+const full = matchMedia("(max-width: 820px), (pointer: coarse) and (max-height: 500px)");
+full.onchange = () => $("send")[full.matches ? "before" : "after"]($("similar"));
+full.onchange();
 function drawSimilar(tasks) {
   $("similar").replaceChildren(
     ...(tasks.length ? [el("h3", null, "Similar tasks")] : []),
@@ -1883,7 +1887,6 @@ async function compose(found) {
     $("text").value = found.text;
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
-  $("similar").hidden = !!report;
   $("new").showModal();
   // A report opens at its first line, which has the sentence of the user.
   const at = found ? 0 : $("text").value.length;
