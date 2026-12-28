@@ -13,7 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from agent_hub import __version__, brief, config, hooks, log, term
+from agent_hub import __version__, brief, config, hooks, log, term, trace
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store
@@ -198,6 +198,8 @@ def parser() -> argparse.ArgumentParser:
     history.add_argument("task", type=int, nargs="?")
     history.add_argument("--find")
     add("peers", "List the open tasks.")
+    way = add("trace", "Show the way of each question and answer of a task, and where it stops.")
+    way.add_argument("task", type=int)
     add("open", "Show the hub in agterm.")
     serve = add("serve", "Run the server.")
     serve.add_argument("--port", type=int, default=PORT)
@@ -217,6 +219,9 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.command == "open":
         open_hub()
+        return 0
+    if args.command == "trace":  # reads only, thus also when the database cannot be written
+        print(trace.report(args.task))
         return 0
     store = Store()
     if args.command == "claude-hook":
