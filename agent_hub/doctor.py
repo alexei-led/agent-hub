@@ -75,7 +75,13 @@ class Doctor:
             accounts = config.load()
         except HubError as error:
             accounts = config.Config()
-            self.add("config.invalid", "config.json can be read", str(error), "agent-hub peers", "config.py")
+            self.add(
+                "config.invalid",
+                "config.json can be read",
+                type(error.__cause__ or error).__name__,
+                "agent-hub peers",
+                "config.py",
+            )
         store = self.open()
         self.installation(accounts)
         self.agterm()

@@ -172,18 +172,18 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 
 ## Modules
 
-| File                    | Function                                                                  |
-| ----------------------- | ------------------------------------------------------------------------- |
-| `store.py`              | Tasks, messages, and all rules about states                               |
-| `brief.py`              | Reads the Markdown of a question. Refuses a question that has no context. |
-| `config.py`             | Accounts, spaces and launch commands from `config.json`                   |
-| `hooks.py`              | The code in the hooks of Claude Code, Pi and agterm                       |
-| `server.py`, `page/`    | The page and its API                                                      |
-| `term.py`               | All calls to `agtermctl`, and the question on a screen                    |
-| `cli.py`, `install.py`  | Commands and installation                                                 |
+| File | Function |
+|---|---|
+| `store.py` | Tasks, messages, and all rules about states |
+| `brief.py` | Reads the Markdown of a question. Refuses a question that has no context. |
+| `config.py` | Accounts, spaces and launch commands from `config.json` |
+| `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
+| `server.py`, `page/` | The page and its API |
+| `term.py` | All calls to `agtermctl`, and the question on a screen |
+| `cli.py`, `install.py` | Commands and installation |
 | `log.py`                | The log for diagnosis                                                     |
 | `trace.py`, `doctor.py` | Reports from the log and the database. They only read.                    |
-| `pi/index.ts`           | The Pi extension                                                          |
+| `pi/index.ts` | The Pi extension |
 
 ## The log
 
@@ -210,16 +210,16 @@ The store writes its events after the commit, so a change that was rolled back i
 
 ## Failures
 
-| Failure                                        | Result                                                                                                                                                                                                                       |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| agterm has no events                           | The server reads the tree each 1.5 seconds.                                                                                                                                                                                  |
-| The server stops                               | Agents can report. The page shows an error. `agent-hub open` starts the server again.                                                                                                                                        |
+| Failure | Result |
+|---|---|
+| agterm has no events | The server reads the tree each 1.5 seconds. |
+| The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
-| The hook stops                                 | The answer stays in the database. The hook of the next turn gives it to the agent.                                                                                                                                           |
-| The session closes                             | The task moves to "Needs you". You can continue it.                                                                                                                                                                          |
-| agterm does not answer                         | The page shows the error and the last known sessions.                                                                                                                                                                        |
-| `gh` is missing, or cannot read a repository   | There is no hint from its pull requests.                                                                                                                                                                                     |
-| `config.json` has an error                     | The page shows the error. Agents do not get your answers until you correct the file.                                                                                                                                         |
+| The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
+| The session closes | The task moves to "Needs you". You can continue it. |
+| agterm does not answer | The page shows the error and the last known sessions. |
+| `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
+| `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |
 
 ## Security limits
 
