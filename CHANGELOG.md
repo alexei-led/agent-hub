@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-28)
 
 - `agent-hub phone` shows if a paired iPhone can open the page, also through Tailscale. `agent-hub phone --allow` corrects the SSH server for each localhost port. Before, a server with `DisableForwarding yes` showed terminals on the iPhone but no page.
 - `agent-hub doctor` says when a paired iPhone cannot open the page.
