@@ -16,7 +16,7 @@ BUNDLED = "/Applications/agterm.app/Contents/MacOS/agtermctl"
 CHROME = re.compile(r"^[✻✽✶✳✢·*] .+ for \d+")
 # A command such as /reload-plugins does not answer the question above it.
 NEWER_TURN = re.compile(r"^(⏺|[❯>] [^\s/])")
-INPUT = re.compile(r"^ ?[❯>](.*?)^ ?─{3}", re.MULTILINE | re.DOTALL)
+INPUT = re.compile(r"^ ?─{3}[^\n]*\n ?[❯>](.*?)^ ?─{3}", re.MULTILINE | re.DOTALL)
 DELETE = "\x7f"
 
 
@@ -72,6 +72,17 @@ def screen(session: str) -> str:
     return ctl("session", "text", "--target", session, "--lines", "60")
 
 
+def decides(steps: str) -> bool:
+    """The first open step of a status line is a decision: ① ✅ Built → ② ❓ Merge → ③ ⏳ Release."""
+    return next((step for step in re.findall("[✅❓⏳]", steps) if step != "✅"), "") == "❓"
+
+
+def asks(words: str) -> bool:
+    """The last words of an agent ask the user something."""
+    status = words.rfind("①")
+    return words.rstrip(" \n*_").endswith("?") or (status >= 0 and decides(words[status:]))
+
+
 def question_on(text: str) -> str | None:
     """The question a finished agent left on its screen, with the lines above it, or None.
 
@@ -86,8 +97,7 @@ def question_on(text: str) -> str | None:
         while stop < len(lines) and lines[stop]:
             stop += 1
         newer = any(NEWER_TURN.match(line) for line in lines[stop:])
-        steps = re.findall("[✅❓⏳]", " ".join(lines[starts[-1] : stop]))
-        if not newer and next((step for step in steps if step != "✅"), "") == "❓":
+        if not newer and decides(" ".join(lines[starts[-1] : stop])):
             end = stop
     marks = [i for i, line in enumerate(lines) if CHROME.match(line)]
     if end is None and marks:
@@ -108,6 +118,17 @@ def typed(text: str) -> str | None:
     """What stands in the input of Claude Code or Pi, or None when a dialog covers it."""
     found = INPUT.findall(text)
     return found[-1].strip() if found else None
+
+
+def dialog(text: str) -> str:
+    """What covers the input, for example a permission prompt, or nothing."""
+    if typed(text) is not None:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip(" ╌")]
+    borders = [i for i, line in enumerate(lines) if line.startswith("───")]
+    shown = lines[borders[-1] + 1 if borders else 0 :]
+    choice = next((i for i, line in enumerate(shown) if re.match(r"[❯>] ?\d+\.", line)), None)
+    return "\n".join(shown[:choice][-20:]) or "The terminal is empty."
 
 
 def enter(session: str, pane: str, message: str, tries: int = 100) -> bool:

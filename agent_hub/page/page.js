@@ -192,11 +192,12 @@ function groups() {
     ["", all.filter((g) => !g[0] || g[1].length < 2).flatMap((g) => g[1])],
   ].filter((g) => g[1].length);
 }
-const screenQuestion = (x) =>
-  (x.text || "")
-    .split("\n")
-    .filter((l) => l.trim() && !l.startsWith("①"))
-    .pop();
+const screenQuestion = (x) => {
+  const lines = (x.text || "").split("\n").filter((l) => l.trim() && !l.startsWith("①"));
+  return x.dialog ? lines.findLast((l) => l.endsWith("?")) : lines.pop();
+};
+// A dialog takes no text, and a new session has no agent that reads it.
+const inTerminal = (x) => x.dialog || (x.id && !x.conversation);
 // What the user has to decide, in one shape for every reason: question, context and answers.
 function decisions(x) {
   const terminal = [{ text: "Open the terminal", run: () => post("select", { session: x.session }) }],
@@ -208,6 +209,11 @@ function decisions(x) {
           if (await post("track", { session: x.session })) stay("The agent opens a task now.");
         },
       },
+    askHere = {
+      text: "Ask me here",
+      why: "The agent asks the same question again, with answers to select.",
+      run: () => reply(x, { text: ASK_HERE }),
+    },
     last = (x.messages || []).filter((m) => m.kind === "quiet").pop();
   return (
     {
@@ -242,14 +248,19 @@ function decisions(x) {
             screenQuestion(x) ||
             (x.id && !x.conversation
               ? "The new session waits for you"
-              : "The agent asks something in the terminal"),
+              : x.dialog
+                ? "The terminal shows a dialog"
+                : "The agent stopped and waits for you"),
           context:
             (x.text || "")
               .split("\n")
               .filter((l) => l !== screenQuestion(x) && !l.startsWith("①"))
               .join("\n")
-              .trim() || "It can be a permission, a login or the question if you trust the folder.",
-          options: [...terminal, track].filter(Boolean),
+              .trim() ||
+            (inTerminal(x) ? "It can be a permission, a login or the question if you trust the folder." : ""),
+          options: inTerminal(x)
+            ? [{ ...terminal[0], why: "The hub does not approve permissions." }]
+            : [x.id ? askHere : track].filter(Boolean),
         },
       ],
       untracked: () => [
@@ -504,7 +515,9 @@ function drawTask() {
     const b = $("sendall");
     if (b) b.disabled = asks.some((_, i) => !chosenHere[i]);
   };
-  const canWrite = x.id ? x.reachable || (!x.open && x.launch) : x.agent && !x.busy && (x.text || !x.needs); // a dialog takes no text
+  const canWrite = x.id
+    ? (x.reachable && !x.dialog) || (!x.open && x.launch)
+    : x.agent && !x.busy && !x.dialog;
   const choose = (i, o) => {
     if (o.run) return o.run();
     if (!many) return reply(x, { text: o.text, undo: true });
@@ -920,11 +933,12 @@ async function finish(x, action, text) {
 }
 async function reply(x, { text = "", answers, undo }) {
   if (!answers && !text.trim()) return;
-  const to = key(x);
+  const to = key(x),
+    seen = x.needs === "terminal" ? x.text : "";
   if (
     !(await (x.id
-      ? post("answer", { task: x.id, question: x.question?.id ?? null, text, answers, undo })
-      : post("say", { session: x.session, seen: x.text, text })))
+      ? post("answer", { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo })
+      : post("say", { session: x.session, seen, text })))
   )
     return;
   if (x.id && !x.open) await post("continue", { task: x.id });
@@ -945,6 +959,8 @@ async function reply(x, { text = "", answers, undo }) {
 }
 const SIMPLER =
   "I do not understand the question. Explain it in simple words with one example, then ask it again.";
+const ASK_HERE =
+  "Ask me this question again with agent-hub need, so that I can select an answer on the page. This is not an answer.";
 const explain = (x) => reply(x, { text: SIMPLER, undo: true });
 const pilot = (x) => post("autopilot", { task: x.id, on: !x.autopilot });
 async function load() {
@@ -955,6 +971,7 @@ async function load() {
       const version = state.version;
       state = await r.json();
       renewed ||= !!version && version !== state.version;
+      $("version").textContent = `agent-hub ${state.version}`;
     } else if (r.status !== 304) throw new Error();
     const tasks = async (query) => {
         const r = await fetch(`/api/tasks?${new URLSearchParams(query)}`);

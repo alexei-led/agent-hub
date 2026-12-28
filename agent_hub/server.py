@@ -165,6 +165,8 @@ class View:
             needs = (
                 "review" if review else "closed" if not node and not trouble else "terminal" if asks else ""
             )
+        stopped = node and needs == "terminal"
+        text, dialog = self._keep("screen", row["session"], self._screen) if stopped else ("", "")
         messages = [dict(message) for message in self.store.messages(row["id"])]
         question = next((message for message in messages if message["id"] == row["question"]), None)
         if question:
@@ -182,9 +184,8 @@ class View:
             "question": question,
             "needs": needs,
             "review": review,
-            "text": self._keep("screen", row["session"], self._question)
-            if node and needs == "terminal"
-            else "",
+            "text": dialog or text,
+            "dialog": bool(dialog),
             "repos": list(dict.fromkeys(repositories)),
             "effort": node.get("workspace")
             or next(
@@ -210,7 +211,9 @@ class View:
         folder, reviews = node.get("cwd") or "", [review["title"] for review in node.get("reviews", [])]
         home = self._keep("checkout", folder, config.checkout) if folder else ""
         busy = node.get("status") == "active"
-        text = "" if reviews or busy else self._keep("screen", node["id"], self._question)
+        text, dialog = ("", "") if reviews or busy else self._keep("screen", node["id"], self._screen)
+        # A menu that the user opened also covers the input. Only a blocked agent needs the user.
+        text = dialog if dialog and node.get("status") == "blocked" else text
         return {
             "session": node["id"],
             "agent": term.agent(node),
@@ -224,14 +227,17 @@ class View:
             "needs": "review" if reviews else "terminal" if text or node.get("status") == "blocked" else "",
             "since": node.get("statusSince") or 0,
             "text": text,
+            "dialog": bool(dialog),
         }
 
     @staticmethod
-    def _question(session: str) -> str:
+    def _screen(session: str) -> tuple[str, str]:
+        """The question that the agent left on its screen, and the dialog that covers its input."""
         try:
-            return term.question_on(term.screen(session)) or ""
+            text = term.screen(session)
         except term.TerminalError:
-            return ""
+            return "", ""
+        return term.question_on(text) or "", term.dialog(text)
 
     def _keep(self, kind: str, key: str, make: Callable[[str], Any]) -> Any:
         """Git and screens are too slow for every request."""
@@ -370,6 +376,12 @@ def close(store: Store, task: sqlite3.Row) -> None:
     store.read(task["id"])
 
 
+def still_asks(session: str, seen: str | None) -> None:
+    """seen is the question on the screen that the user answers. A newer one must not get this answer."""
+    if seen and term.question_on(term.screen(session)) != seen:
+        raise HubError("the question changed, read the new one first")
+
+
 def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
@@ -381,8 +393,7 @@ def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
         session, text = str(body["session"]), str(body["text"]).strip()
         if not text:
             raise HubError("the answer is empty")
-        if body.get("seen") and term.question_on(term.screen(session)) != body["seen"]:
-            raise HubError("the question changed, read the new one first")
+        still_asks(session, body.get("seen"))
         type_in(store, session, text)
     elif name == "answer":
         # A button is one key press away, so its answer can still be undone.
@@ -390,6 +401,7 @@ def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
         if body.get("answers") and task["question"]:
             decisions = json.loads(store.message(task["question"])["decisions"])
             text = brief.compose(decisions, [str(answer) for answer in body["answers"]])
+        still_asks(task["session"], body.get("seen"))
         store.answer(task["id"], body.get("question"), str(text), hold=HOLD if body.get("undo") else 0)
     elif name == "undo":
         store.undo(int(body["task"]))

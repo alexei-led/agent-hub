@@ -64,6 +64,8 @@ EOF
 ```
 
 - Collect all the decisions that block you now into one brief. The user answers them together.
+- Each question and each confirmation goes through `need`. One that stands only in the terminal has no answers
+  on the page.
 - Context: 2 to 5 short lines. What it is about, what you found, what depends on the answer. Explain names
   that only this task uses. No log of your work, no file lists. A small table is good for a comparison.
 - An answer says what you will do. After ` :: ` say what happens then, also what it costs or breaks.

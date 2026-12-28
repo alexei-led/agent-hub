@@ -209,7 +209,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 
 | Symptom | Cause | Correction |
 |---|---|---|
-| Only "Open the terminal", and no field for an answer | The terminal shows a permission prompt, a login or a different dialog | Answer it in the terminal. The hub does not approve permissions. |
+| Only "Open the terminal", and no field for an answer | A permission prompt, a login or a different dialog covers the input of the terminal | Answer it in the terminal. The hub does not approve permissions. |
 | "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
 | The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |

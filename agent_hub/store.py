@@ -28,6 +28,11 @@ NUDGE = (
     "- agent-hub wait 'for what': a check, a review or another task must finish first\n"
     "- agent-hub finish 'result' --good (or --bad): the work is over"
 )
+MOVE = (
+    "[agent-hub] Automatic check, not the user. Your last words ask the user something, but only in the terminal: "
+    "task {id} says that it waits for something else, and its page has no answers to select. If the user must "
+    "decide, ask the same with agent-hub need, then stop. If not, stop."
+)
 SCHEMA = """
 create table if not exists pane(
   pane text primary key, session text not null, kind text not null, conversation text not null,
@@ -343,8 +348,11 @@ class Store:
         with self.write():
             self.db.execute("update task set model=? where conversation=?", (model, conversation))
 
-    def stopped(self, conversation: str, last_words: str) -> str | None:
-        """A turn that ends while the task is 'working' explained nothing: ask once, then tell the user."""
+    def stopped(self, conversation: str, last_words: str, asks: bool = False) -> str | None:
+        """A turn that ends while the task is 'working' explained nothing: ask once, then tell the user.
+
+        asks: the last words are a question. It belongs on the page.
+        """
         with self.write():
             task = self.current(conversation)
             if not task:
@@ -352,12 +360,13 @@ class Store:
             unread = self.db.execute(
                 "select 1 from message where task=? and author='user' and delivered is null", (task["id"],)
             ).fetchone()
-            if task["state"] != "working" or unread:
+            lost = asks and task["state"] == "waiting" and task["nudged"] < 2
+            if unread or not (lost or task["state"] == "working"):
                 self._set(task["id"], busy=0)
                 return None
-            if not task["nudged"]:
-                self._set(task["id"], busy=1, nudged=1)
-                return NUDGE.format(id=task["id"])
+            if lost or not task["nudged"]:
+                self._set(task["id"], busy=1, nudged=2 if lost else 1)
+                return (MOVE if lost else NUDGE).format(id=task["id"])
             self._set(task["id"], busy=0, state="quiet")
             self._say(task["id"], "agent", "quiet", last_words or "The agent stopped and said nothing.")
             return None
