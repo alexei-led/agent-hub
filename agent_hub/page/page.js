@@ -1969,16 +1969,19 @@ $("new").querySelector("form").onsubmit = async (e) => {
   } else {
     saved("project", g.project);
     // A draft that the user wrote after Start stays.
-    if (!report && $("text").value === g.text) {
+    if (saved("new") === g.text) {
       saved("new", "");
-      $("text").value = "";
-      over = {};
+      if (report) report.kept = {};
+      else {
+        $("text").value = "";
+        over = {};
+      }
     }
   }
+  $("pilot").checked = false; // each task needs its own yes
   markDraft();
   note("Started. The agent takes the task when it is ready.");
   if (closed && $("new").open) return fill(); // the user writes the next task
-  $("pilot").checked = false;
   tab = "now";
   goTo(`t${begun.task}`);
 };
