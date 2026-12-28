@@ -707,19 +707,29 @@ class Store:
         but is the task that the text is from.
         """
         total = self.db.execute("select count(*) from words").fetchone()[0]
-        score: Counter[int] = Counter()
-        shared: Counter[int] = Counter()
-        for stem in stems(text)[:80]:
-            found = [
+        places = [
+            [
                 row[0]
                 for row in self.db.execute(
                     "select rowid from words where words match ?", (f'{{title goal}} : "{stem}"*',)
                 )
             ]
-            if len(stem) > 2 and found and len(found) <= max(3, total // 8):
-                score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
-                shared.update(found)
-        rows = [self.task(other) for other in score if other != but and shared[other] > 1]
+            for stem in stems(text)[:80]
+            if len(stem) > 2
+        ]
+        score: Counter[int] = Counter()
+        rows: list[sqlite3.Row] = []
+        # Many tasks about one subject make its words frequent. Without a result, such words count too.
+        for most in (max(3, total // 8), max(6, total // 4)):
+            if rows:
+                break
+            score.clear()
+            shared: Counter[int] = Counter()
+            for found in places:
+                if 0 < len(found) <= most:
+                    score.update({other: math.log(1 + total / len(found)) for other in found})  # type: ignore[arg-type]
+                    shared.update(found)
+            rows = [self.task(other) for other in score if other != but and shared[other] > 1]
         return sorted(rows, key=lambda row: -score[row["id"]] * (2 if row["checkout"] == checkout else 1))
 
     def recall(self, task_id: int, allowed: Callable[[sqlite3.Row], bool]) -> str:
