@@ -1818,6 +1818,13 @@ function fill() {
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
   $("start").disabled = starting || !!g.fault;
 }
+// The keyboard of a phone covers the page, and the page keeps its height.
+visualViewport.onresize = visualViewport.onscroll = () => {
+  const { height, offsetTop, scale } = visualViewport;
+  if (scale > 1) return; // the user made the page larger
+  $("new").style.setProperty("--height", `${height}px`);
+  $("new").style.setProperty("--top", `${offsetTop}px`);
+};
 const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
 async function compose(found) {
   if ($("new").open) return;

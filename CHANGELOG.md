@@ -5,6 +5,7 @@
 - In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.
 - The window for a new task keeps the cursor when an agent opens a task or when the page sends an answer.
 - The fields of a task are not locked any more after a short loss of the connection.
+- On a phone, the window for a new task fits above the keyboard. "Start" stays on the screen while you write, and all buttons are large enough to touch.
 
 ## 0.4.1 (2026-12-28)
 
