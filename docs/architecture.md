@@ -154,7 +154,7 @@ flowchart LR
   classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
 ```
 
-The server builds the state one time for each change, and all pages get the same copy. A request does not wait for agterm: the server reads the tree and the screens in the background.
+The server builds the state one time for each change, and all pages get the same copy. A request does not wait for agterm: the server reads the tree and the screens in the background. The state has only the messages that the list shows. The page gets all messages of the open task from `/api/tasks`.
 
 The stream says only that the state changed. It sends a ping each 3 seconds. If the page has no stream, it asks each 1.5 seconds. A hidden page asks nothing.
 

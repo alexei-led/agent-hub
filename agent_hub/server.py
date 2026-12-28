@@ -170,7 +170,7 @@ class View:
                     self._row(row, self.store.changes(row["id"])[-1]["at"]) for row in self.store.find(text)
                 ]
             sessions, trouble = self._sessions()
-            return [self._task(self.store.task(int(task)), sessions, config.load(), trouble)]
+            return [self._task(self.store.task(int(task)), sessions, config.load(), trouble, full=True)]
 
     def done(self, limit: str = "50", space: str = "", project: str = "", failed: str = "") -> dict[str, Any]:
         with self.lock:
@@ -324,8 +324,14 @@ class View:
         return self.tree[1], self.tree[2]
 
     def _task(
-        self, row: sqlite3.Row, sessions: dict[str, dict[str, Any]], accounts: config.Config, trouble: str
+        self,
+        row: sqlite3.Row,
+        sessions: dict[str, dict[str, Any]],
+        accounts: config.Config,
+        trouble: str,
+        full: bool = False,
     ) -> dict[str, Any]:
+        """full: all that was said. The state has only the messages that the list shows."""
         node = sessions.get(row["session"], {})
         lives = self.store.agent_in(row["pane"])
         refs, ended = json.loads(row["refs"]), row["state"] in ENDED
@@ -348,7 +354,8 @@ class View:
             self.ending.pop(row["id"], None)
         stopped = node and needs == "terminal"
         text, dialog = self._shown(node) if stopped else ("", "")
-        messages = [dict(message) for message in self.store.messages(row["id"])]
+        said = self.store.messages(row["id"]) if full else self.store.highlights(row["id"])
+        messages = [dict(message) for message in said]
         question = dict(self.store.message(row["question"])) if row["question"] else None
         if question:
             question = {**question, "decisions": json.loads(question["decisions"])}
@@ -362,6 +369,7 @@ class View:
             "refs": refs,
             "plan": json.loads(row["plan"]),
             "messages": messages,
+            "said": self.store.count(row["id"]),
             "question": question,
             "needs": needs,
             "review": review,

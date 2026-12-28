@@ -541,6 +541,14 @@ def test_a_slow_screen_holds_nothing_back_and_an_old_one_is_not_shown(store, agt
     assert until("delete the three")
 
 
+def test_the_state_has_the_messages_of_the_list_and_a_task_has_all(hub, store, task):
+    for note in ("one", "two", "three"):
+        store.stage(LEAD, "implementing", note, [])
+    listed = json.loads(hub("GET", "/api/state")[1])["now"][0]
+    assert [m["text"] for m in listed["messages"]] == ["implementing: three"] and listed["said"] == 3
+    assert len(json.loads(hub("GET", f"/api/tasks?task={task}")[1])[0]["messages"]) == 3
+
+
 def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_path):
     state = json.loads(hub("GET", "/api/state")[1])
     assert [t["title"] for t in state["now"]] == ["Fix sign-in"]

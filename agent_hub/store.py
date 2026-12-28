@@ -580,6 +580,19 @@ class Store:
     def messages(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute("select * from message where task=? order by id", (task_id,)).fetchall()
 
+    def highlights(self, task_id: int) -> list[sqlite3.Row]:
+        """The last message, the last silent stop and the answers of autopilot."""
+        return self.db.execute(
+            "select * from message where id in ("
+            "select max(id) from message where task=?1 union "
+            "select max(id) from message where task=?1 and kind='quiet' union "
+            "select id from message where task=?1 and kind='autopilot') order by id",
+            (task_id,),
+        ).fetchall()
+
+    def count(self, task_id: int) -> int:
+        return int(self.db.execute("select count(*) from message where task=?", (task_id,)).fetchone()[0])
+
     def changes(self, task_id: int) -> list[sqlite3.Row]:
         return self.db.execute("select at, state from change where task=? order by at", (task_id,)).fetchall()
 
