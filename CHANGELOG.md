@@ -5,6 +5,7 @@
 - In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.
 - The window for a new task keeps the cursor when an agent opens a task or when the page sends an answer.
 - The fields of a task are not locked any more after a short loss of the connection.
+- A draft stays if you close the window before the start is complete. Backspace does not close the window any more after a click on a button.
 - On a phone, the window for a new task uses the full screen, also in landscape, and fits above the keyboard. "Start" stays on the screen while you write, and all buttons are large enough to touch.
 - In the window for a new task, `Esc` in a list closes only the list, and a list of repositories stays at its position after a selection.
 - The session of a task from the page gets a short English name in agterm. The agent gives it with the new command `agent-hub name`.
