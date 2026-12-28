@@ -41,14 +41,30 @@ You can undo an answer for 3 seconds. The same page operates in the agterm appli
 
 ```mermaid
 flowchart LR
-  text[You write<br/>what to do]:::core --> where[Project, agent<br/>and router profile]:::core
-  where --> session[agterm opens<br/>a session]:::ext --> agent[The agent gets<br/>your text]:::core
+  text[You write<br/>what to do]:::core --> where[The page fills repositories,<br/>agent and workspace]:::core
+  where --> session[agterm opens a session,<br/>and the workspace if it is new]:::ext --> agent[The agent gets<br/>your text]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
 ```
 
-If your text contains the name of a project, the page selects this project. The page remembers the agent that you used last for personal and for work projects.
+Push "New task" or the key `n`. Write what must be done in plain text. The page reads the text and fills the fields. You can change each field before you start.
+
+| Field | How the page fills it |
+|---|---|
+| One agent or a team | A team, if the text contains "team" |
+| Repository | The first repository that you name, or the last one that you used |
+| More repositories | The other repositories that you name |
+| Agent | The agent that you used last for this account. For a private repository, only agents of its account |
+| agterm workspace | For a team, a new workspace with the name of the task. For one agent, the workspace of the repository. agterm creates a workspace that does not exist |
+
+The line above "Start" says what will happen.
+
+### A team
+
+One lead starts the workers as companion sessions below its own session. The workers ask the lead. The lead collects what you must decide and asks you in one task. The task shows the number of companion sessions.
+
+To start a team in a session that already runs, tell its agent: "Work as a team, start the workers as companions, and track this in agent-hub."
 
 ## Track a session that already runs
 
@@ -67,6 +83,7 @@ flowchart LR
 - The request starts one turn. In a long session this turn reads the full context again, which has a cost.
 - The request is not an approval. It tells the agent not to merge, push, delete or start new work.
 - Do not track the workers of a team. Their lead reports.
+- You can also answer the question of a session without a task on the page, and not track it.
 
 ## Notifications
 
@@ -192,6 +209,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 
 | Symptom | Cause | Correction |
 |---|---|---|
+| Only "Open the terminal", and no field for an answer | The terminal shows a permission prompt, a login or a different dialog | Answer it in the terminal. The hub does not approve permissions. |
 | "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
 | The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |

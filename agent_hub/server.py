@@ -37,6 +37,11 @@ TRACK = (
     "use agent-hub wait. If no work is open here, say so and open no task. This is not an approval: do not merge, "
     "push, delete or start new work because of it."
 )
+TEAM = (
+    "Work as a team, and lead it (team-lead skill). Start each worker as a companion of this session: "
+    'agtermctl session new --parent "$AGTERM_SESSION_ID" with the usual options. The workers ask you, and you '
+    "collect what the user must decide into one agent-hub need."
+)
 WHY = {
     "silent": "The agent stopped and gave no reason",
     "closed": "The session closed before the task was finished",
@@ -149,7 +154,8 @@ class View:
         elif not needs:
             # Nobody reports from a new session: it stands at a login or at "Trust this folder?".
             silent = not row["conversation"] and time.time() - row["updated"] > START
-            asks = row["state"] == "working" and (silent or node.get("status") == "blocked")
+            # An agent that waits for someone else can also end its turn with a question for the user.
+            asks = row["state"] == "working" and silent or node.get("status") == "blocked"
             needs = (
                 "review" if review else "closed" if not node and not trouble else "terminal" if asks else ""
             )
@@ -170,6 +176,9 @@ class View:
             "question": question,
             "needs": needs,
             "review": review,
+            "text": self._keep("screen", row["session"], self._question)
+            if node and needs == "terminal"
+            else "",
             "repos": list(dict.fromkeys(repositories)),
             "effort": node.get("workspace")
             or next(
@@ -227,7 +236,8 @@ class View:
         return value
 
 
-def open_session(command: str, title: str, folder: str, workspace: str) -> str:
+def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
+    """workspace is an id. name is a workspace that agterm creates when it does not exist."""
     # Launchers can be functions of an interactive zsh.
     return term.ctl(
         "session",
@@ -238,55 +248,76 @@ def open_session(command: str, title: str, folder: str, workspace: str) -> str:
         "--cwd",
         folder,
         *(["--workspace", workspace] if workspace else []),
+        *([f"--workspace-name={name}", "--create-workspace"] if name else []),
         "--command",
         shlex.join(["/bin/zsh", "-lic", command]),
     ).strip()
 
 
+def workspaces() -> tuple[dict[str, str], list[str]]:
+    """The workspace of each repository that has a session, and the names of all workspaces with sessions."""
+    nodes = [node for node in term.sessions().values() if node["workspace"]]
+    used: dict[str, str] = {}
+    for folder, name in dict.fromkeys((node.get("cwd") or "", node["workspace"]) for node in nodes):
+        if folder:
+            used.setdefault(config.checkout(folder), name)
+    return used, list(dict.fromkeys(node["workspace"] for node in nodes))
+
+
 def where(accounts: config.Config) -> dict[str, Any]:
     """The choices for a new task."""
     projects: dict[str, dict[str, str]] = {}
+    try:
+        used, names = workspaces()
+    except term.TerminalError:
+        used, names = {}, []
     for path in sorted(accounts.folders_with_code(), key=lambda path: len(path.parts)):
         name = path.name if path.name not in projects else "/".join(path.parts[-3:])
-        projects[name] = {"path": str(path), "name": name, "space": accounts.owner(str(path), [])}
+        projects[name] = {
+            "path": str(path),
+            "name": name,
+            "space": accounts.owner(str(path), []),
+            "workspace": used.get(str(path), path.name),
+        }
     return {
         "projects": list(projects.values()),
+        "workspaces": names,
         "launch": [key for key in accounts.launch if "*" not in key],
         "private": [name for name in accounts.accounts if accounts.private(name)],
     }
 
 
-def begin(store: Store, body: dict[str, Any]) -> None:
+def begin(store: Store, body: dict[str, Any]) -> int:
     """A new task: its text waits in the hub for the agent that starts in the new session."""
     accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
     if not text:
         raise HubError("say what to do")
-    if Path(folder) not in accounts.folders_with_code():
-        raise HubError(f"{folder} is not in the project folders of config.json")
+    folders = list(dict.fromkeys([folder, *map(str, body.get("also", []))]))
+    known = accounts.folders_with_code()
+    for path in folders:
+        if Path(path) not in known:
+            raise HubError(f"{path} is not in the project folders of config.json")
     command = accounts.launch.get(body["launch"])
     if not command or "*" in command:
         raise HubError(f"config.json has no launch command '{body['launch']}'")
     kind, account, *router = body["launch"].split(" ", 2)
+    for path in folders:
+        owner = accounts.owner(path, [])
+        if accounts.private(owner) and account != owner:
+            raise HubError(f"{Path(path).name} is {owner}: start an agent of that account")
+    name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
+    session = open_session(command, text.splitlines()[0], folder, "", name)
+    agent = Agent(kind, session, "", "", account, "".join(router))
+    more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
+    more += [TEAM] if body.get("team") else []
     space = accounts.owner(folder, []) or account
-    if accounts.private(space) and account != space:
-        raise HubError(f"{Path(folder).name} is {space}: start an agent of that account")
-    # Beside the other sessions of this project.
-    workspace = next(
-        (
-            node["workspace_id"]
-            for node in term.sessions().values()
-            if node.get("cwd") and config.checkout(node["cwd"]) == folder
-        ),
-        "",
-    )
-    session = open_session(command, text.splitlines()[0], folder, workspace)
-    agent = Agent(kind, session, "", "", account, "".join(router), workspace)
-    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")))
+    task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more))
     store.recall(task, lambda row: not accounts.closed(row, agent))
+    return task
 
 
-def track(store: Store, session: str) -> None:
-    """Ask the agent of a session without a task to open one. It knows its work, so it writes the task."""
+def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
+    """Type the user's words in a session without a task. new asks the agent to open one."""
     node = term.sessions().get(session, {})
     pane = next((surface["paneID"] for surface in node.get("surfaces", []) if surface["kind"] == "left"), "")
     kind = term.agent(node)
@@ -296,9 +327,9 @@ def track(store: Store, session: str) -> None:
         raise HubError("this session already has a task")
     if node.get("status") == "active":
         raise HubError("the agent works now, try again when its turn ends")
-    if kind == "pi" and not store.agent_in(pane):
+    if new and kind == "pi" and not store.agent_in(pane):
         raise HubError("this Pi does not know the hub yet: type /reload in its terminal")
-    if not term.enter(session, pane, TRACK, tries=5):
+    if not term.enter(session, pane, text, tries=5):
         raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
 
 
@@ -333,13 +364,20 @@ def close(store: Store, task: sqlite3.Row) -> None:
     store.read(task["id"])
 
 
-def act(store: Store, name: str, body: dict[str, Any]) -> None:
+def act(store: Store, name: str, body: dict[str, Any]) -> dict[str, Any]:
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
-        begin(store, body)
+        return {"task": begin(store, body)}
     elif name == "track":
-        track(store, str(body["session"]))
+        type_in(store, str(body["session"]), TRACK, new=True)
+    elif name == "say":
+        session, text = str(body["session"]), str(body["text"]).strip()
+        if not text:
+            raise HubError("the answer is empty")
+        if body.get("seen") and term.question_on(term.screen(session)) != body["seen"]:
+            raise HubError("the question changed, read the new one first")
+        type_in(store, session, text)
     elif name == "answer":
         # A button is one key press away, so its answer can still be undone.
         task, text = store.task(int(body["task"])), body.get("text")
@@ -359,6 +397,7 @@ def act(store: Store, name: str, body: dict[str, Any]) -> None:
         close(store, store.task(int(body["task"])))
     else:
         raise HubError(f"no action {name}")
+    return {}
 
 
 class Hub(ThreadingHTTPServer):
@@ -441,13 +480,13 @@ def server(store: Store, port: int = PORT) -> Hub:
                 return self._json(403, {"error": "not from the hub page"})
             try:
                 with view.lock:
-                    act(store, self.path.removeprefix("/api/"), json.loads(body))
+                    done = act(store, self.path.removeprefix("/api/"), json.loads(body))
                     view.tree = (0, *view.tree[1:])
             except (HubError, term.TerminalError) as error:
                 return self._json(409, {"error": str(error)})
             except (KeyError, TypeError, ValueError) as error:
                 return self._json(400, {"error": f"bad request: {error}"})
-            self._json(200, {})
+            self._json(200, done)
 
         def log_message(self, format: str, *args: Any) -> None:
             pass

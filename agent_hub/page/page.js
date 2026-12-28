@@ -26,7 +26,7 @@ let chosen = location.hash.slice(1),
   drawn = ["", ""],
   noteTimer,
   setup = null,
-  byHand = false;
+  touched = new Set(); // fields of a new task that the user changed
 const drafts = JSON.parse(saved("drafts") || "{}");
 
 const clock = (at) =>
@@ -394,7 +394,7 @@ function drawList() {
             el(
               "p",
               { class: "calm dim small" },
-              "Write a task below, or tell an agent: track this work in agent-hub.",
+              "Push “New task”, or tell an agent: track this work in agent-hub.",
             ),
         ]
     ).filter(Boolean),
@@ -443,7 +443,7 @@ function drawTask() {
   const x = shown,
     all = waits(space),
     place = all.findIndex((y) => key(y) === chosen);
-  document.body.dataset.at = x ? "task" : "list";
+  document.body.dataset.at = x || chosen === "new" ? "task" : "list";
   if (!x)
     return $("task").replaceChildren(
       el(
@@ -503,7 +503,7 @@ function drawTask() {
     const b = $("sendall");
     if (b) b.disabled = asks.some((_, i) => !chosenHere[i]);
   };
-  const canWrite = x.id && (x.reachable || (!x.open && x.launch));
+  const canWrite = x.id ? x.reachable || (!x.open && x.launch) : x.agent && !x.busy && (x.text || !x.needs); // a dialog takes no text
   const choose = (i, o) => {
     if (o.run) return o.run();
     if (!many) return reply(x, { text: o.text, undo: true });
@@ -524,8 +524,8 @@ function drawTask() {
   $("task").replaceChildren(
     el(
       "div",
-      { id: "back" },
-      el("button", { onclick: () => (history.state?.inside ? history.back() : open("")) }, "‹ All tasks"),
+      { class: "back" },
+      el("button", { onclick: leave }, "‹ All tasks"),
       el(
         "span",
         { class: "dim small" },
@@ -636,7 +636,14 @@ function drawTask() {
             ),
           canWrite &&
             x.needs !== "closed" &&
-            write(i, x.needs === "result" ? "Or write what to do next" : "Or write your own answer"),
+            write(
+              i,
+              x.needs === "result"
+                ? "Or write what to do next"
+                : x.needs
+                  ? "Or write your own answer"
+                  : "Or write to the agent",
+            ),
           i === asks.length - 1 &&
             x.needs === "question" &&
             el(
@@ -813,6 +820,11 @@ function draw(force) {
   const minute = Math.floor(Date.now() / 60000),
     now = everything().find((x) => key(x) === chosen),
     opened = !now && state.now.find((x) => `s${x.session}` === chosen);
+  const adding = chosen === "new";
+  if (adding && $("new").hidden) prepare();
+  $("new").hidden = !adding;
+  $("task").hidden = adding;
+  $("add").setAttribute("aria-current", adding);
   if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
   if (now) {
     shown = now;
@@ -851,6 +863,7 @@ function open(to, replace) {
   $("task").scrollTop = 0;
   document.querySelector(".row[aria-current=true]")?.scrollIntoView({ block: "nearest" });
 }
+const leave = () => (history.state?.inside ? history.back() : open(""));
 addEventListener("popstate", () => {
   chosen = location.hash.slice(1);
   sent = null;
@@ -884,9 +897,10 @@ async function post(name, data) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    if (!r.ok) throw new Error((await r.json()).error);
+    const reply = await r.json();
+    if (!r.ok) throw new Error(reply.error);
     await load();
-    return true;
+    return reply;
   } catch (e) {
     note(e.message);
     await load();
@@ -905,11 +919,17 @@ async function finish(x, action, text) {
 }
 async function reply(x, { text = "", answers, undo }) {
   if (!answers && !text.trim()) return;
-  if (!(await post("answer", { task: x.id, question: x.question?.id ?? null, text, answers, undo }))) return;
-  if (!x.open) await post("continue", { task: x.id });
-  for (const name of Object.keys(drafts)) if (name.startsWith(`${key(x)}/`)) delete drafts[name];
+  const to = key(x);
+  if (
+    !(await (x.id
+      ? post("answer", { task: x.id, question: x.question?.id ?? null, text, answers, undo })
+      : post("say", { session: x.session, seen: x.text, text })))
+  )
+    return;
+  if (x.id && !x.open) await post("continue", { task: x.id });
+  for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
   saved("drafts", JSON.stringify(drafts));
-  delete picks[key(x)];
+  delete picks[to];
   stay(
     answers ? `Sent ${answers.length} answers.` : `Sent: ${text}`,
     undo && x.question
@@ -960,22 +980,71 @@ $("find").onkeydown = (e) => {
   if (e.key === "Enter" && order()[0]) open(key(order()[0]));
 };
 
-// A new task
+// A new task: the text fills the fields that the user did not change.
 async function prepare() {
-  if (!setup) {
-    setup = await (await fetch("/api/start")).json();
-    $("projects").replaceChildren(...setup.projects.map((p) => el("option", { value: p.name }, p.space)));
-    $("project").value = saved("project");
-  }
-  agents();
+  setup = await (await fetch("/api/start")).json();
+  const names = (id, all) => $(id).replaceChildren(...all.map((name) => el("option", { value: name })));
+  names(
+    "projects",
+    setup.projects.map((p) => p.name),
+  );
+  names("workspaces", setup.workspaces);
+  if (!$("project").value) $("project").value = saved("project");
+  fill();
+  $("text").focus();
 }
-const project = () => setup?.projects.find((p) => p.name === $("project").value);
+const named = (name) => setup.projects.find((p) => p.name === name.trim());
+const team = () => $("new").elements.crew.value === "team";
+const others = () =>
+  $("also")
+    .value.split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+function mentioned(text) {
+  const plain = (name) => name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let rest = text.toLowerCase();
+  const places = [];
+  // The longest name first: "shop" is not a second repository in "shop-api".
+  for (const { name } of [...setup.projects].sort((a, b) => b.name.length - a.name.length)) {
+    const at = rest.search(new RegExp(`(?<![\\w-])${plain(name)}(?![\\w-])`));
+    if (at < 0) continue;
+    places.push([at, name]);
+    rest = rest.replaceAll(name.toLowerCase(), " ".repeat(name.length));
+  }
+  return places.sort((a, b) => a[0] - b[0]).map((place) => place[1]);
+}
+function short(text) {
+  const line = text
+    .trim()
+    .split("\n")[0]
+    .replace(/^[^:]{0,20}(team|команд[уа])[^:]{0,20}:\s*/i, "");
+  return line.length <= 32 ? line : line.slice(0, 33).replace(/\s+\S*$/, "");
+}
+function fill() {
+  if (!setup) return;
+  const text = $("text").value,
+    names = mentioned(text),
+    set = (id, value) => {
+      if (!touched.has(id)) $(id).value = value;
+    };
+  if (names.length) set("project", names[0]);
+  set("also", names.filter((name) => name !== $("project").value).join(", "));
+  if (!touched.has("crew"))
+    $("new").elements.crew.value = /(?<!\p{L})(team|собери команду|команд[ау] агентов)(?!\p{L})/iu.test(text)
+      ? "team"
+      : "";
+  const home = named($("project").value);
+  set("workspace", (team() && short(text)) || home?.workspace || "");
+  agents();
+  explainPlan();
+}
 function agents() {
-  const to = project()?.space,
-    only = setup.private.includes(to),
-    was = saved(`launch ${to || ""}`) || $("launch").value;
+  const used = [$("project").value, ...others()].map(named).filter(Boolean),
+    only = used.find((p) => setup.private.includes(p.space))?.space,
+    to = only || used[0]?.space,
+    was = touched.has("launch") ? $("launch").value : saved(`launch ${to || ""}`);
   const all = setup.launch
-    .filter((l) => !only || l.split(" ")[1] === to)
+    .filter((l) => !only || l.split(" ")[1] === only)
     .sort((a, b) => (b.split(" ")[1] === to) - (a.split(" ")[1] === to));
   $("launch").replaceChildren(
     ...all.map((l) => {
@@ -988,59 +1057,55 @@ function agents() {
     }),
   );
 }
-const compose = () => {
-  $("how").hidden = !$("text").value.trim() && !$("new").contains(document.activeElement);
-};
-$("new").addEventListener("focusin", () => {
-  compose();
-  prepare();
-});
-$("new").addEventListener("focusout", () => setTimeout(compose, 150));
+// Says what Start does, or what is missing.
+function explainPlan() {
+  if (!setup) return;
+  const place = $("workspace").value.trim(),
+    unknown = [$("project").value, ...others()].find((name) => name.trim() && !named(name)),
+    missing = !$("text").value.trim()
+      ? "Write what must be done."
+      : unknown
+        ? `“${unknown.trim()}” is not in your project folders.`
+        : !named($("project").value)
+          ? "Select a repository."
+          : "";
+  $("new").querySelector(".go").disabled = !!missing;
+  $("plan").textContent =
+    missing ||
+    `${$("launch").selectedOptions[0]?.text} starts in ${$("project").value}, in the ${
+      !place || setup.workspaces.includes(place) ? "" : "new "
+    }workspace “${place || named($("project").value).workspace}”.${team() ? " It leads the team." : ""}`;
+}
 $("text").value = saved("new");
-$("text").oninput = () => {
-  saved("new", $("text").value);
-  const words = $("text").value.toLowerCase(),
-    plain = (name) => name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const named =
-    !byHand &&
-    setup?.projects
-      .filter((p) => new RegExp(`(^|[^\\w-])${plain(p.name)}($|[^\\w-])`).test(words))
-      .sort((a, b) => b.name.length - a.name.length)[0];
-  if (named) {
-    $("project").value = named.name;
-    agents();
-  }
+$("new").oninput = (e) => {
+  if (e.target.id === "text") saved("new", e.target.value);
+  else touched.add(e.target.name || e.target.id);
+  if (e.target.id === "launch" || e.target.id === "workspace") explainPlan();
+  else fill();
 };
-$("project").onchange = () => {
-  byHand = true;
-  agents();
-};
-$("project").onfocus = (e) => e.target.select();
+$("add").onclick = () => open("new");
+$("leave").onclick = leave;
 $("new").onsubmit = async (e) => {
   e.preventDefault();
-  const to = project();
-  if (!to) {
-    note("Choose a project from the list.");
-    return $("project").focus();
-  }
-  if (
-    !(await post("begin", {
+  const home = named($("project").value),
+    begun = await post("begin", {
       text: $("text").value,
-      project: to.path,
+      project: home.path,
+      also: others().map((name) => named(name).path),
       launch: $("launch").value,
+      workspace: $("workspace").value,
+      team: team(),
       autopilot: $("pilot").checked,
-    }))
-  )
-    return;
-  saved("project", to.name);
-  saved(`launch ${to.space || ""}`, $("launch").value);
+    });
+  if (!begun) return;
+  saved("project", home.name);
+  saved(`launch ${home.space || ""}`, $("launch").value);
   saved("new", "");
+  $("new").reset();
   $("text").value = "";
-  $("pilot").checked = false;
-  byHand = false;
-  document.activeElement.blur();
-  compose();
-  note(`Started in ${to.name}. The agent takes the task when it is ready.`);
+  touched.clear();
+  open(`t${begun.task}`, true);
+  note("Started. The agent takes the task when it is ready.");
 };
 
 addEventListener("keydown", (e) => {
@@ -1053,7 +1118,7 @@ addEventListener("keydown", (e) => {
       e.target.blur();
       draw(true);
     }
-    if (e.key === "Enter" && e.metaKey && e.target.id === "text") {
+    if (e.key === "Enter" && e.metaKey && $("new").contains(e.target)) {
       e.preventDefault();
       $("new").requestSubmit();
     }
@@ -1076,9 +1141,9 @@ addEventListener("keydown", (e) => {
   else if (e.key === "a" && x?.id && !ended(x)) pilot(x);
   else if (e.key === "o" && x?.open) post("select", { session: x.session });
   else if (e.key === "/") $("find").focus();
-  else if (e.key === "n") $("text").focus();
+  else if (e.key === "n") open("new");
   else if (e.key === "d") turn(tab === "now" ? "done" : "now");
-  else if (e.key === "Escape" && narrow.matches && x) open("");
+  else if (e.key === "Escape" && (chosen === "new" || (narrow.matches && x))) leave();
   else return;
   e.preventDefault();
 });
@@ -1094,7 +1159,6 @@ $("keys").append(
     ["d", "done"],
   ].map(([k, t]) => el("span", null, `${k} ${t}`)),
 );
-compose();
 load().then(() => {
   const first = waits(space)[0];
   if (!chosen && first && !narrow.matches) open(key(first), true);

@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Track a session that already runs: select it in "Sessions without a task" and push "Track this session". The agent opens a task with its goal, plan and open question.
+- A new form for a task. Write plain text: the page finds the repositories, the agent and the agterm workspace, and you can change them. agterm creates the workspace.
+- Start a team: one lead with companion sessions, and one place for its questions.
+- Answer a session without a task on the page. Before, the page only opened its terminal.
+- A task that waits, but asks you something in the terminal, is now in "Needs you".
 - A notification when a task starts to wait for you.
 - The page finds a question on the screen of each idle agent, also after a command such as `/reload-plugins`. It does not show a decision that comes later as a question for now.
 - Autopilot shows the seconds until it answers, in the list and at the question. If it leaves a question to you, the page says why.

@@ -460,6 +460,25 @@ def test_the_user_can_track_a_session_that_already_runs(
     assert [args[:2] for args in typed] == ([("S7", "P7")] if status == 200 or not free else [])
 
 
+def test_the_user_can_answer_a_session_without_a_task(hub, agterm, monkeypatch):
+    agterm["S7"] = runs("claude")
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or True)
+    seen = next(
+        s["text"] for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"
+    )
+    say = {"session": "S7", "text": "Yes, delete them"}
+    assert hub("POST", "/api/say", {**say, "seen": "An older question?"})[0] == 409
+    assert hub("POST", "/api/say", {**say, "seen": seen})[0] == 200
+    assert typed == [("S7", "P7", "Yes, delete them")]
+
+
+def test_a_task_that_waits_but_asks_in_the_terminal_needs_the_user(hub, store, task):
+    store.wait(LEAD, "a confirmation in the terminal")
+    shown = json.loads(hub("GET", "/api/state")[1])["now"][0]
+    assert shown["needs"] == "terminal" and "delete the three" in shown["text"]
+
+
 def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
     sent = []
     monkeypatch.setattr(term, "ctl", lambda *args, **_: sent.append(args[:3]))
@@ -514,17 +533,24 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     folder = tmp_path / "code/app"
     (folder / ".git").mkdir(parents=True)
     monkeypatch.setattr(Config, "owner", lambda *_: "work")
-    monkeypatch.setattr(term, "ctl", lambda *args: "S30\n")
+    opened = []
+    monkeypatch.setattr(term, "ctl", lambda *args: opened.append(args) or "S30\n")
+    (tmp_path / "code/api/.git").mkdir(parents=True)
     store.start(WORKER, "Billing fails", "/w", [], "work", goal="Mondays only")
     order = {"text": "Fix billing\nIt fails on Mondays", "project": str(folder), "launch": "claude work"}
     assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # work is private
     assert hub("POST", "/api/begin", {**order, "project": str(tmp_path)})[0] == 409
-    assert hub("POST", "/api/begin", order)[0] == 200
+    assert hub("POST", "/api/begin", {**order, "also": ["/etc"]})[0] == 409
+    team = {"also": [str(tmp_path / "code/api")], "team": True, "workspace": "Billing"}
+    assert json.loads(hub("POST", "/api/begin", {**order, **team})[1]) == {"task": 2}
+    assert {"--workspace-name=Billing", "--create-workspace"} <= set(opened[-1])
 
     store.register(Agent("claude", "S30", "P30", "conv-30", "work"))
     store.listen("conv-30", 40)
     message = store.claim("conv-30", 40)
     assert "It fails on Mondays" in message and "agent-hub history 2" in message and "Billing" not in message
+    assert str(tmp_path / "code/api") in message and "--parent" in message
+    assert store.current("conv-30")["goal"] == "It fails on Mondays"
     assert store.current("conv-30")["title"] == "Fix billing"
 
 

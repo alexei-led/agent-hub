@@ -208,8 +208,13 @@ class Store:
             self._index(task_id)
             return task_id
 
-    def begin(self, agent: Agent, text: str, project: str, space: str, autopilot: bool) -> int:
-        """A task that the user starts on the page. agent has a session, but no conversation yet."""
+    def begin(
+        self, agent: Agent, text: str, project: str, space: str, autopilot: bool, more: str = ""
+    ) -> int:
+        """A task that the user starts on the page. agent has a session, but no conversation yet.
+
+        more is what the user selected on the page: only the agent reads it.
+        """
         now = time.time()
         first, _, rest = text.strip().partition("\n")
         goal = rest if len(first) <= 80 else text
@@ -235,7 +240,7 @@ class Store:
             )
             task_id = int(cursor.lastrowid or 0)
             self._set(task_id, state="working")
-            self._say(task_id, "user", "task", text)
+            self._say(task_id, "user", "task", f"{text}\n\n{more}".strip())
             return task_id
 
     def resume(self, agent: Agent, task_id: int) -> None:

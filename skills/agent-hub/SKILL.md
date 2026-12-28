@@ -28,7 +28,8 @@ agent-hub finish 'Merged: https://github.com/o/r/pull/34' --good
   last means all are done. Repeat the steps only when they change.
 - `finish` when everything asked for is over, merge and cleanup included. Use `--bad` if it failed.
 
-In a team, a worker opens its own task only if it owns a separate result that the user follows. The page
+In a team, start each worker as a companion of your session, so that the page counts it with your task:
+`agtermctl session new --parent "$AGTERM_SESSION_ID" …`. A worker opens its own task only if it owns a separate result that the user follows. The page
 groups the tasks of one agterm workspace.
 
 ## End every turn with a reason

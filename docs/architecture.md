@@ -55,7 +55,7 @@ The hub never types an answer of autopilot. It always goes through the hook. In 
 
 ## A session that already runs gets a task
 
-The page lists each agterm session with Claude Code or Pi in its main pane that has no task and no parent session. "Track this session" types one request, in the same way as an answer. The agent then runs `agent-hub start`, because only the agent knows its work. The hub does not write the task itself.
+The page lists each agterm session with Claude Code or Pi in its main pane that has no task and no parent session. The page types your answer to such a session. "Track this session" types one request, in the same way as an answer. The agent then runs `agent-hub start`, because only the agent knows its work. The hub does not write the task itself.
 
 To find a question in such a session, the hub reads its screen every 15 seconds while the agent is idle. It looks for a status line whose next step is ❓, or for a question at the end of an answer.
 
