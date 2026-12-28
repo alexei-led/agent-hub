@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ import pytest
 from agent_hub import __version__, brief, cli, config, hooks, term
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
-from agent_hub.server import Hub, server
+from agent_hub.server import Hub, View, server
 from agent_hub.store import Agent, HubError, Store
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -220,7 +221,7 @@ draft.write_text(
 
 @pytest.mark.parametrize(
     "draft, kind, as_user",
-    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", False)],
+    [("", "answer", True), ("wait, ", "answer", False), ("", "autopilot", True)],
     ids=["free-input", "draft", "autopilot"],
 )
 def test_the_claude_hook_wakes_the_agent_with_the_answer(
@@ -243,6 +244,7 @@ def test_the_claude_hook_wakes_the_agent_with_the_answer(
     store.answer(task, question, "Yes\x1b @README", kind)
     assert child.wait(10) == (0 if as_user else 2)
     said = (tmp_path / "sent").read_text() if as_user else child.stderr.read().replace("\x1b", " ")
+    assert ("Autopilot" in said) is (kind == "autopilot")
     assert [line.strip() for line in said.splitlines()[1:]] == [
         "Question: Merge it",
         "to main?",
@@ -273,6 +275,8 @@ STATUS_LINE = """
         (STATUS_LINE.format(mark="❓", typed=""), True),
         (STATUS_LINE.format(mark="⏳", typed=""), False),
         (STATUS_LINE.format(mark="❓", typed="") + "❯ yes\n⏺ Deleting them.\n", False),
+        (STATUS_LINE.format(mark="❓", typed="") + "❯ /reload-plugins\n  ⎿  Reloaded\n", True),
+        (STATUS_LINE.format(mark="⏳ Review → ④ ❓", typed=""), False),
         ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3m 13s · done 10:30 AM\n───\n❯ \n", True),
         ("⏺ Why did it fail? The token expired.\n\n✻ Crunched for 3s\n───\n❯ \n", False),
         ("⏺ Done.\n\n  Do you want a PR?\n\n✻ Crunched for 3s\n───\n❯ yes\n⏺ Opening it.\n", False),
@@ -281,6 +285,8 @@ STATUS_LINE = """
         "pending-decision",
         "pending-work",
         "answered-since",
+        "command-since",
+        "decision-later",
         "claude-question",
         "question-answered-inline",
         "claude-question-answered-since",
@@ -424,6 +430,76 @@ def test_the_page_shows_tasks_and_untracked_sessions_that_wait(hub, task, tmp_pa
     assert "config.json" in state["trouble"] and state["now"]
 
 
+def runs(agent, status="", **more):
+    pane = {"kind": "left", "paneID": "P7"}
+    return {**node("S7", status), "foreground": ["/bin/" + agent], "surfaces": [pane], **more}
+
+
+@pytest.mark.parametrize(
+    "session, known, free, status",
+    [
+        (runs("claude"), False, True, 200),
+        (runs("claude"), False, False, 409),
+        (runs("claude", "active"), False, True, 409),
+        (runs("pi"), True, True, 200),
+        (runs("pi"), False, True, 409),
+        (runs("zsh"), False, True, 409),
+    ],
+    ids=["claude", "draft", "works", "pi", "pi-before-reload", "no-agent"],
+)
+def test_the_user_can_track_a_session_that_already_runs(
+    hub, store, agterm, monkeypatch, session, known, free, status
+):
+    agterm["S7"] = session
+    monkeypatch.setattr(term, "screen", lambda _: "")
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or free)
+    if known:
+        store.register(Agent("pi", "S7", "P7", "conv-7"))
+    listed = [s for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"]
+    assert [s["needs"] for s in listed] == ([] if session["foreground"] == ["/bin/zsh"] else [""])
+    assert hub("POST", "/api/track", {"session": "S7"})[0] == status
+    assert [args[:2] for args in typed] == ([("S7", "P7")] if status == 200 or not free else [])
+
+
+def test_the_user_can_answer_a_session_without_a_task(hub, agterm, monkeypatch):
+    agterm["S7"] = runs("claude")
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or True)
+    seen = next(
+        s["text"] for s in json.loads(hub("GET", "/api/state")[1])["sessions"] if s["session"] == "S7"
+    )
+    say = {"session": "S7", "text": "Yes, delete them"}
+    assert hub("POST", "/api/say", {**say, "seen": "An older question?"})[0] == 409
+    assert hub("POST", "/api/say", {**say, "seen": seen})[0] == 200
+    assert typed == [("S7", "P7", "Yes, delete them")]
+
+
+def test_a_task_that_waits_but_asks_in_the_terminal_needs_the_user(hub, store, task):
+    store.wait(LEAD, "a confirmation in the terminal")
+    shown = json.loads(hub("GET", "/api/state")[1])["now"][0]
+    assert shown["needs"] == "terminal" and "delete the three" in shown["text"]
+
+
+def test_the_user_gets_one_notification_when_a_task_starts_to_wait(store, task, agterm, monkeypatch):
+    sent = []
+    monkeypatch.setattr(term, "ctl", lambda *args, **_: sent.append(args[:3]))
+    view = View(store)
+
+    def look():
+        view.tell([task for task in view.state()["now"] if task["needs"]])
+
+    agterm["S1"]["status"] = "active"
+    look()
+    ask(store, task, "Merge it?")
+    look()
+    look()
+    assert sent == [("notify", "Merge it?", "--title=Fix sign-in")]
+    ask(store, task, "Delete the branch?")
+    look()
+    assert [args[1] for args in sent] == ["Merge it?", "Delete the branch?"]
+
+
 def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts, monkeypatch, tmp_path):
     first = Agent("claude", "S7", "P7", "conv-7", "work", "gpt")
     task = store.start(first, "Fix billing", str(tmp_path / "gone"), [], "work", str(tmp_path))
@@ -459,17 +535,24 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     folder = tmp_path / "code/app"
     (folder / ".git").mkdir(parents=True)
     monkeypatch.setattr(Config, "owner", lambda *_: "work")
-    monkeypatch.setattr(term, "ctl", lambda *args: "S30\n")
+    opened = []
+    monkeypatch.setattr(term, "ctl", lambda *args: opened.append(args) or "S30\n")
+    (tmp_path / "code/api/.git").mkdir(parents=True)
     store.start(WORKER, "Billing fails", "/w", [], "work", goal="Mondays only")
     order = {"text": "Fix billing\nIt fails on Mondays", "project": str(folder), "launch": "claude work"}
     assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # work is private
     assert hub("POST", "/api/begin", {**order, "project": str(tmp_path)})[0] == 409
-    assert hub("POST", "/api/begin", order)[0] == 200
+    assert hub("POST", "/api/begin", {**order, "also": ["/etc"]})[0] == 409
+    team = {"also": [str(tmp_path / "code/api")], "team": True, "workspace": "Billing"}
+    assert json.loads(hub("POST", "/api/begin", {**order, **team})[1]) == {"task": 2}
+    assert {"--workspace-name=Billing", "--create-workspace"} <= set(opened[-1])
 
     store.register(Agent("claude", "S30", "P30", "conv-30", "work"))
     store.listen("conv-30", 40)
     message = store.claim("conv-30", 40)
     assert "It fails on Mondays" in message and "agent-hub history 2" in message and "Billing" not in message
+    assert str(tmp_path / "code/api") in message and "--parent" in message
+    assert store.current("conv-30")["goal"] == "It fails on Mondays"
     assert store.current("conv-30")["title"] == "Fix billing"
 
 
@@ -542,9 +625,35 @@ def test_an_update_with_homebrew_keeps_the_installation(tmp_path):
         opt.parent.mkdir(exist_ok=True)
         opt.symlink_to(keg)
 
+    def serves(version: str) -> bool:
+        for _ in range(100):
+            try:
+                link = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                link.request("GET", "/api/version")
+                if json.load(link.getresponse()) == {"agent-hub": version}:
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.1)
+        return False
+
     brew("1.0.0")
     run(opt / "libexec/bin/agent-hub", "install")
-    brew("1.1.0")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    command = [sys.executable, opt / "libexec/bin/agent-hub", "serve", "--port", str(port)]
+    home = {"AGENT_HUB_HOME": str(tmp_path / "home"), "AGTERM_SESSION_ID": ""}
+    running = subprocess.Popen(
+        command, env={**env, **home}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert serves("1.0.0")
+        brew("1.1.0")
+        assert serves("1.1.0") and running.poll() is None  # the same process, so agterm keeps its session
+    finally:
+        running.kill()
+        running.wait()
     links = [path for path in tmp_path.rglob("agent-hub") if path.is_symlink() and path != opt]
     assert len(links) == 4 and all(path.exists() for path in links)
     assert run(tmp_path / ".local/bin/agent-hub", "--version") == "1.1.0\n"

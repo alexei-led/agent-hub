@@ -9,12 +9,14 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 BUNDLED = "/Applications/agterm.app/Contents/MacOS/agtermctl"
 CHROME = re.compile(r"^[✻✽✶✳✢·*] .+ for \d+")
-NEWER_TURN = re.compile(r"^(⏺|[❯>] \S)")
-INPUT = re.compile(r"^❯(.*?)^─{3}", re.MULTILINE | re.DOTALL)
+# A command such as /reload-plugins does not answer the question above it.
+NEWER_TURN = re.compile(r"^(⏺|[❯>] [^\s/])")
+INPUT = re.compile(r"^ ?[❯>](.*?)^ ?─{3}", re.MULTILINE | re.DOTALL)
 DELETE = "\x7f"
 
 
@@ -60,6 +62,12 @@ def sessions() -> dict[str, dict[str, Any]]:
     return dict(walk(json.loads(ctl("tree", "--json")), ""))
 
 
+def agent(node: dict[str, Any]) -> str:
+    """claude or pi, if it runs in the main pane of the session, also behind a launcher."""
+    names = {Path(part).name for part in (node.get("foreground") or [])[:2]}
+    return next((kind for kind in ("claude", "pi") if kind in names), "")
+
+
 def screen(session: str) -> str:
     return ctl("session", "text", "--target", session, "--lines", "60")
 
@@ -67,7 +75,7 @@ def screen(session: str) -> str:
 def question_on(text: str) -> str | None:
     """The question a finished agent left on its screen, with the lines above it, or None.
 
-    An answer ends either with a status line that has a pending decision (① ✅ Built → ② ❓ Merge)
+    An answer ends either with a status line whose next step is a decision (① ✅ Built → ② ❓ Merge)
     or, in Claude Code, with a question right above the "Brewed for 58s" line.
     """
     lines = [line.strip(" \t│┃") for line in text.splitlines()]
@@ -78,7 +86,8 @@ def question_on(text: str) -> str | None:
         while stop < len(lines) and lines[stop]:
             stop += 1
         newer = any(NEWER_TURN.match(line) for line in lines[stop:])
-        if not newer and "❓" in " ".join(lines[starts[-1] : stop]):
+        steps = re.findall("[✅❓⏳]", " ".join(lines[starts[-1] : stop]))
+        if not newer and next((step for step in steps if step != "✅"), "") == "❓":
             end = stop
     marks = [i for i, line in enumerate(lines) if CHROME.match(line)]
     if end is None and marks:
@@ -96,12 +105,12 @@ def question_on(text: str) -> str | None:
 
 
 def typed(text: str) -> str | None:
-    """What stands in the input of Claude Code, or None when a dialog covers it."""
+    """What stands in the input of Claude Code or Pi, or None when a dialog covers it."""
     found = INPUT.findall(text)
     return found[-1].strip() if found else None
 
 
-def enter(session: str, pane: str, message: str) -> bool:
+def enter(session: str, pane: str, message: str, tries: int = 100) -> bool:
     """Type the message into Claude Code and send it. False when the input is not free.
 
     Claude Code tells the agent that text from a hook is not from the user, thus no approval.
@@ -120,7 +129,7 @@ def enter(session: str, pane: str, message: str) -> bool:
 
     # Line by line, because Claude Code takes many characters at once for a paste.
     first, *lines = "".join(c if c == "\n" or c.isprintable() else " " for c in message).split("\n")
-    before = until(lambda now: now is not None, 100)  # a new session starts slowly
+    before = until(lambda now: now is not None, tries)  # a new session starts slowly
     # A draft, a dialog and the normal mode of vim differ from a free input only in what a key does.
     # The grey example in a free input looks like a draft.
     keys(first[0])

@@ -195,14 +195,24 @@ mark {
 .calm {
   padding: 18px 10px 4px;
 }
-#new {
-  position: relative;
+#foot {
   display: grid;
   gap: 8px;
   padding: 12px 14px max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
 }
-input:not([type="checkbox"]),
+#add {
+  padding: 9px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+  font-weight: 600;
+  text-align: center;
+}
+#add[aria-current="true"] {
+  background: color-mix(in srgb, var(--ink) 11%, var(--bg));
+}
+input:not([type="checkbox"], [type="radio"]),
 textarea,
 select {
   width: 100%;
@@ -215,21 +225,67 @@ select {
   color: var(--dim);
   opacity: 1;
 }
+
+/* A new task */
+#new {
+  overflow-y: auto;
+  padding: 22px 34px 60px;
+  display: grid;
+  gap: 20px;
+  align-content: start;
+  max-width: 828px;
+}
 #new textarea {
   resize: none;
   field-sizing: content;
-  max-height: 34vh;
+  min-height: 108px;
+  max-height: 40vh;
 }
-#how {
+.field {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+.field strong,
+#crew strong {
+  font-weight: 600;
+}
+#how,
+#crew {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  align-items: center;
+  gap: 14px 12px;
 }
-#how label {
-  display: flex;
-  gap: 7px;
-  align-items: center;
+#crew label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 9px;
+  align-content: start;
+  align-items: baseline;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+#crew label:has(:checked) {
+  border-color: var(--you);
+  background: var(--wash);
+}
+#crew input {
+  accent-color: var(--you);
+  margin: 0;
+}
+#crew small {
+  grid-column: 2;
+}
+#new .auto {
+  margin: 0;
+}
+#new .send {
+  justify-content: space-between;
+}
+#plan {
+  flex: 1 1 320px;
 }
 .go {
   justify-self: end;
@@ -254,7 +310,7 @@ article {
   gap: 22px;
   max-width: 760px;
 }
-#back {
+.back {
   display: none;
 }
 .top {
@@ -557,13 +613,18 @@ details .user {
   body[data-at="list"] #task {
     display: none;
   }
-  #task {
+  #task,
+  #new {
     padding: 0 16px 40px;
+  }
+  #how,
+  #crew {
+    grid-template-columns: 1fr;
   }
   article {
     padding-top: 14px;
   }
-  #back {
+  .back {
     display: flex;
     justify-content: space-between;
     position: sticky;
@@ -574,7 +635,7 @@ details .user {
     background: var(--bg);
     border-bottom: 1px solid var(--line);
   }
-  #back button {
+  .back button {
     font-weight: 600;
   }
   h1 {
@@ -594,7 +655,7 @@ details .user {
   #keys {
     display: none;
   }
-  input:not([type="checkbox"]),
+  input:not([type="checkbox"], [type="radio"]),
   textarea,
   select {
     font-size: 16px;

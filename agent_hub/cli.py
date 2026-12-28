@@ -15,7 +15,7 @@ from pathlib import Path
 
 from agent_hub import __version__, brief, config, hooks, term
 from agent_hub.install import install
-from agent_hub.server import PORT, server
+from agent_hub.server import PORT, Hub, server
 from agent_hub.store import STAGES, Agent, HubError, Store
 
 NAME = "agent-hub"
@@ -95,6 +95,22 @@ def becomes(version: str) -> bool:
     return False
 
 
+def updated() -> bool:
+    """Homebrew moves the opt link when the files of the new version are complete."""
+    try:
+        return f'"{__version__}"' not in (LAUNCHER.parents[1] / "agent_hub/__init__.py").read_text()
+    except OSError:
+        return False
+
+
+def follow_updates(hub: Hub, port: int) -> None:
+    """Become the server of an installed update. The process stays, so agterm keeps the session and its page."""
+    while not updated():
+        time.sleep(2)
+    with hub.view.lock:  # no action of the user is half done
+        os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
+
+
 def open_hub() -> None:
     session = next((key for key, node in term.sessions().items() if node["name"] == NAME), None)
     if session and serving() not in ("", __version__):
@@ -141,7 +157,7 @@ def parser() -> argparse.ArgumentParser:
     need.add_argument(
         "--only-user",
         action="store_true",
-        help="autopilot must not answer: data is lost for good, or money is spent",
+        help="autopilot must not answer: a permanent deletion, a cost, a release or a message to people",
     )
     wait = add("wait", "Say what outside the task it waits for; then end the turn.")
     wait.add_argument("reason")
@@ -187,6 +203,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"agent-hub on http://127.0.0.1:{args.port}/")
         hub = server(store, args.port)
         threading.Thread(target=hub.view.watch, daemon=True).start()
+        threading.Thread(target=follow_updates, args=(hub, args.port), daemon=True).start()
         hub.serve_forever()
     if args.command == "peers":
         rows = readable(store.tasks(time.time()), store)

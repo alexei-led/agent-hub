@@ -22,7 +22,7 @@ It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac
 
 2. In each open Pi session, type `/reload`. Claude Code sessions find the hub at their next turn.
 3. Type `agent-hub open`. The page opens in agterm.
-4. Type a new task at the bottom of the page. For an agent that already works, tell it: "Track this work in agent-hub."
+4. Type a new task at the bottom of the page. For an agent that already works, select its session in the list and push "Track this session".
 
 `agent-hub install` adds hooks to Claude Code, an extension to Pi, and a skill for the agents. It makes a copy of each settings file before it changes the file.
 
@@ -30,10 +30,9 @@ To update, type:
 
 ```sh
 brew upgrade agent-hub
-agent-hub open
 ```
 
-`agent-hub open` replaces the server of the old version. In Pi, type `/reload`.
+The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from version 0.1, also type `agent-hub open`.
 
 ## What it does
 
@@ -53,7 +52,8 @@ flowchart LR
 ```
 
 - One task has one lead agent. Its workers speak to the lead, not to you.
-- If a session has no task but asks you a question, the page also shows it.
+- The page also shows sessions without a task. You can track them without a new start.
+- agterm shows a notification when a task starts to wait for you.
 - You can close a session and continue its task later. The new agent uses the same account and router profile.
 - [Autopilot](docs/guide.md#autopilot) takes the recommended answers for the tasks that you select.
 

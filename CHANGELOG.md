@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2026-12-28)
+
+- Track a session that already runs: select it in "Sessions without a task" and push "Track this session". The agent opens a task with its goal, plan and open question.
+- A new form for a task. Write plain text: the page finds the repositories, the agent and the agterm workspace, and you can change them. agterm creates the workspace.
+- Start a team: one lead with companion sessions, and one place for its questions.
+- Answer a session without a task on the page. Before, the page only opened its terminal.
+- A task that waits, but asks you something in the terminal, is now in "Needs you".
+- After an update, the server and the page change to the new version without a command. This starts with the update after this version.
+- A notification when a task starts to wait for you.
+- The page finds a question on the screen of each idle agent, also after a command such as `/reload-plugins`. It does not show a decision that comes later as a question for now.
+- Autopilot shows the seconds until it answers, in the list and at the question. If it leaves a question to you, the page says why.
+- Claude Code accepts an answer of autopilot as your approval. The text says that autopilot answered. Autopilot can open a pull request and ask for a review. Permanent deletions, costs, releases and messages to people stay with you.
+
 ## 0.1.2 (2026-12-28)
 
 - Claude Code gets your answer from the page as your input. Before, an agent could refuse it as an approval and ask again in the terminal. Autopilot does not answer as you. A session that waits for you during the update gets one more answer the old way.

@@ -14,18 +14,34 @@
   </header>
   <input id="find" type="search" placeholder="Find any task" aria-label="Find any task" autocomplete="off">
   <div id="list"></div>
-  <form id="new">
-    <textarea id="text" rows="1" aria-label="New task" placeholder="New task"></textarea>
-    <div id="how" hidden>
-      <input id="project" list="projects" aria-label="Project" placeholder="Project" autocomplete="off"><datalist id="projects"></datalist>
-      <select id="launch" aria-label="Agent"></select>
-      <label><input id="pilot" type="checkbox"> Autopilot</label>
-      <button type="submit" class="go">Start</button>
-    </div>
+  <div id="foot">
+    <button id="add" type="button">New task</button>
     <div id="keys"></div>
-  </form>
+  </div>
 </nav>
 <main id="task"></main>
+<form id="new" aria-label="New task" hidden>
+  <div class="back"><button id="leave" type="button">‹ All tasks</button></div>
+  <h1>New task</h1>
+  <label class="field">
+    <strong>What must be done?</strong>
+    <textarea id="text" rows="4" placeholder="Fix the flaky sign-in test in shop. Ask me before the merge."></textarea>
+    <small class="dim">Write the names of repositories, or the word “team”. The page fills the fields below, and you can change them.</small>
+  </label>
+  <div id="crew" role="radiogroup" aria-label="Who does it?">
+    <label><input type="radio" name="crew" value="" checked><strong>One agent</strong><small class="dim">One session does the full task.</small></label>
+    <label><input type="radio" name="crew" value="team"><strong>A team</strong><small class="dim">A lead starts workers as companion sessions. Only the lead asks you.</small></label>
+  </div>
+  <div id="how">
+    <label class="field"><strong>Repository</strong><input id="project" list="projects" autocomplete="off"></label>
+    <label class="field"><strong>More repositories</strong><input id="also" placeholder="Optional, with commas" autocomplete="off"></label>
+    <label class="field"><strong>Agent</strong><select id="launch"></select></label>
+    <label class="field"><strong>agterm workspace</strong><input id="workspace" list="workspaces" autocomplete="off"></label>
+  </div>
+  <label class="auto"><input id="pilot" type="checkbox"><strong>Autopilot</strong><span class="dim small">The hub takes the recommended answers after 10 seconds.</span></label>
+  <div class="send"><p id="plan" class="dim" role="status"></p><button type="submit" class="go" disabled>Start</button></div>
+  <datalist id="projects"></datalist><datalist id="workspaces"></datalist>
+</form>
 <div id="note" role="status" hidden></div>
 <script src="page.js"></script>
 </body>
