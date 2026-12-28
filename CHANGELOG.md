@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-28)
 
 - A new page: groups for autopilot, your decisions, results and work at the left, one task with its plan and history at the right. A colored word in each row says what the task is.
 - A new task opens above the page with the key `n`. Write the text, and change a field only if the guess is wrong. The draft stays when you close it.
@@ -10,6 +10,7 @@
 - "Move to Done" also closes the companions of a team. One push moves all results that left nothing in git.
 - A task that looks finished, for example with a merged pull request, says so. You ask for the result, mark it as done, or hide the hint.
 - With several decisions, the answered ones fold, and one push selects all recommended answers.
+- If you start to write or select an answer, autopilot stops for this task. After "Undo", its 10 seconds start again.
 - `u` takes an answer back. `?` shows all keys.
 - If the server stops, the page says so on all views and shows how old its data is.
 - The page shows a change at once: a report of an agent in less than 0.1 s, a change in agterm usually in less than 0.3 s. Before, it took 1 to 2 seconds. The page asks nothing while nothing changes.

@@ -4,7 +4,7 @@ Install agent-hub [as the README shows](../README.md#install).
 
 ## Page
 
-![The list of tasks and one task with two decisions](page-light.png)
+![The list of tasks and one task with three decisions](page-light.png)
 
 The left side is the list of tasks. The right side is one task, with all that you must know to decide:
 
@@ -109,7 +109,7 @@ Only the agent or you end a task. If a task is open but looks finished, the page
 
 A result shows what the agent left in git: files that are not committed, commits that are not pushed, a worktree or a branch that is not removed. The hub only reads git. "Ask the agent to clean up" sends the agent back to work. The agent asks you before it discards work.
 
-"Move to Done" closes the session of the agent and its companions. You can undo this in agterm for a short time. The hub refuses it while one of them works. "Move 3 clean to Done" does this for all results that left nothing in git.
+"Move to Done" closes the session of the agent and its companions. You can undo this in agterm for a short time. The hub refuses it while one of them works, asks something or has its own open task. "Move 3 clean to Done" does this for all results that left nothing in git.
 
 The view "Done" shows the finished tasks by date, with the newest first. Select a project, or only the failed and dropped tasks. All that was said stays.
 
@@ -140,7 +140,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. The task goes to the top of the list, and the question shows the time that is left. "Stop, I decide" turns autopilot off. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. The task goes to the top of the list, and the question shows the time that is left. "Stop, I decide" turns autopilot off. It also turns off when you start to write or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
