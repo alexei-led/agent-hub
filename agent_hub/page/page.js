@@ -1827,6 +1827,45 @@ function fill() {
           : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
   $("start").disabled = starting || !!g.fault;
+  const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
+  findSimilar(report || !about.text ? "" : `/api/similar?${new URLSearchParams(about)}`);
+}
+// The tasks that are similar to the draft. It asks when the user stops to write, and only the last request counts.
+let similar = "",
+  similarTimer;
+function findSimilar(path) {
+  if (path === similar) return;
+  similar = path;
+  clearTimeout(similarTimer);
+  if (!path) return drawSimilar([]);
+  similarTimer = setTimeout(async () => {
+    const found = await fetch(path)
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []);
+    if (path === similar) drawSimilar(found);
+  }, 700);
+}
+function drawSimilar(tasks) {
+  $("similar").replaceChildren(
+    ...(tasks.length ? [el("h3", null, "Similar tasks")] : []),
+    ...tasks
+      .map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id) }))
+      .map((x) =>
+        button(
+          "",
+          () => goTo(key(x)),
+          el("span", null, x.title),
+          el("small", { class: stops(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
+        ),
+      ),
+  );
+}
+// The entry of the window in the history becomes the entry of the task.
+function goTo(task) {
+  if (task === chosen) return $("new").close();
+  history.replaceState({ inside: true }, "");
+  $("new").close();
+  open(task, true);
 }
 // The keyboard of a phone covers the page, and the page keeps its height.
 visualViewport.onresize = visualViewport.onscroll = () => {
@@ -1844,6 +1883,7 @@ async function compose(found) {
     $("text").value = found.text;
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
+  $("similar").hidden = !!report;
   $("new").showModal();
   // A report opens at its first line, which has the sentence of the user.
   const at = found ? 0 : $("text").value.length;
@@ -1882,6 +1922,7 @@ $("new").oncancel = (e) => {
 };
 $("new").onclose = () => {
   picker = words = "";
+  findSimilar("");
   if (report) {
     over = report.kept;
     report = null;
@@ -1921,10 +1962,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
   $("pilot").checked = false;
   markDraft();
   tab = "now";
-  // The entry of the dialog in the history becomes the entry of the task.
-  history.replaceState({ inside: true }, "");
-  $("new").close();
-  open(`t${begun.task}`, true);
+  goTo(`t${begun.task}`);
   note("Started. The agent takes the task when it is ready.");
 };
 
