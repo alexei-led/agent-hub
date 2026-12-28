@@ -28,6 +28,7 @@ const kbd = (name) => el("kbd", null, name);
 const saved = (name, value) =>
   value === undefined ? localStorage.getItem(name) || "" : localStorage.setItem(name, value);
 const narrow = matchMedia("(max-width: 820px)");
+const touch = matchMedia("(pointer: coarse)");
 const NOTHING = { tasks: [], total: 0, projects: [] };
 let state = { now: [], sessions: [], trouble: "", spaces: [] },
   tag = "",
@@ -1250,11 +1251,13 @@ function drawTask() {
       ),
     el("article", null, header(x), mainCard(x), about(x)),
   );
-  if (lost)
+  if (lost) {
     for (const node of $("task").querySelectorAll(
       ".card button, .card textarea, header button, header textarea",
     ))
       node.disabled = true;
+    drawn[1] = ""; // the next draw enables them again, also when the state is the same as before
+  }
   tick();
 }
 
@@ -1264,6 +1267,7 @@ function draw(force) {
     known = [...other, ...state.now, ...state.sessions],
     found = known.find((x) => key(x) === chosen),
     opened = !found && state.now.find((x) => `s${x.session}` === chosen);
+  if (opened && $("new").open) return; // open() takes the focus and the entry of the window in the history
   if (opened) return open(key(opened), true); // the agent opened a task for the session on the page
   if (found) {
     shown = found;
@@ -1396,7 +1400,7 @@ async function once(x, run) {
 function stay(x, text, undo) {
   if (chosen !== key(x)) return note(text); // the user is at a different task already
   sent = { text, undo, until: Date.now() + (undo ? 3600 : 0) };
-  document.activeElement?.blur();
+  if (!$("new").open) document.activeElement?.blur();
   draw(true);
   if (undo) setTimeout(() => draw(), 3700);
 }
@@ -1707,7 +1711,8 @@ function closePicker() {
   const was = picker;
   picker = words = "";
   fill();
-  $("chips").querySelector(`[data-field="${was}"]`)?.focus();
+  // The user continues to write. On a touch screen, the focus in a field opens the keyboard.
+  (touch.matches ? $("chips").querySelector(`[data-field="${was}"]`) : $("text")).focus();
 }
 function drawPicker() {
   const g = guess(),
@@ -1724,7 +1729,7 @@ function drawPicker() {
             over[picker] = c.value;
             if (!many) return closePicker();
             fill();
-            $("picks").querySelector("input").focus();
+            if (!touch.matches) $("picks").querySelector("input").focus();
           },
         },
         el("span", null, c.on ? "✓" : ""),
@@ -1793,8 +1798,9 @@ function fill() {
             words = "";
             fill();
             (
-              $("picks").querySelector("input, [aria-pressed=true]") ||
-              $("picks").querySelector(".choices button")
+              $("picks").querySelector(
+                touch.matches ? "[aria-pressed=true]" : "input, [aria-pressed=true]",
+              ) || $("picks").querySelector(".choices button")
             )?.focus();
           },
         },
@@ -1846,7 +1852,10 @@ $("text").oninput = () => {
 $("pilot").onchange = fill;
 $("add").onclick = () => compose();
 for (const id of ["new", "help"]) {
-  $(id).onmousedown = (e) => e.target === $(id) && $(id).close();
+  // No return value: false would stop the click, and then no field in the window gets the focus.
+  $(id).onmousedown = (e) => {
+    if (e.target === $(id)) $(id).close();
+  };
   $(id).querySelector(".leave").onclick = () => $(id).close();
 }
 $("new").oncancel = (e) => {
@@ -1924,7 +1933,14 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     return $("new").querySelector("form").requestSubmit();
   }
-  if ($("new").open || $("help").open) return;
+  if ($("new").open) {
+    // In WebKit, a click on a button or a box takes the focus from the text and gives it to nothing.
+    const field = e.target.matches("textarea, input:not([type=checkbox])"),
+      push = e.key === " " && e.target.matches("button, input");
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !field && !push) $("text").focus();
+    return;
+  }
+  if ($("help").open) return;
   if (e.target.matches?.("input, textarea, select")) {
     if (e.key === "Escape") {
       if (e.target.id === "find") clearFind();

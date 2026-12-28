@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.
+- The window for a new task keeps the cursor when an agent opens a task or when the page sends an answer.
+- The fields of a task are not locked any more after a short loss of the connection.
+
 ## 0.4.1 (2026-12-28)
 
 - `agent-hub phone` shows if a paired iPhone can open the page, also through Tailscale. `agent-hub phone --allow` corrects the SSH server for each localhost port. Before, a server with `DisableForwarding yes` showed terminals on the iPhone but no page.

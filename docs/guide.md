@@ -86,7 +86,7 @@ flowchart LR
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
 ```
 
-Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it. A field that you changed is bold.
+Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it, then continue to write. A field that you changed is bold.
 
 | Field | How the page fills it |
 |---|---|
