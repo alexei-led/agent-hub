@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-28)
 
 - The page operates in the agterm application on an iPhone and on a second Mac. Before, it showed only `not from this Mac`.
 
