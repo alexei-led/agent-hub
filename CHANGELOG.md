@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-28)
 
 - "Something is wrong" on a task: write what you expected, and a new task for an agent gets your sentence with the data of the hub.
 - `agent-hub trace TASK` shows the way of each answer to the agent, and the step where it stops.
