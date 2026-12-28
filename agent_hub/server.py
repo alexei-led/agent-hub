@@ -26,6 +26,7 @@ from agent_hub import __version__, brief, config, term
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
+LOOPBACK = re.compile(r"(127\.0\.0\.1|localhost):\d+")
 OWN = os.environ.get("AGTERM_SESSION_ID", "")
 PAGE = Path(__file__).with_name("page")
 FILES = {
@@ -703,13 +704,13 @@ def server(store: Store, port: int = PORT) -> Hub:
             self._reply(status, encode(value), "application/json")
 
         def _local(self) -> bool:
-            """A web page elsewhere can point a name at 127.0.0.1; its Host and Origin give it away."""
-            own = hub.server_port
-            hosts = (f"127.0.0.1:{own}", f"localhost:{own}")
+            """A web page elsewhere can point a name at 127.0.0.1; its Host and Origin give it away.
+
+            The port can be any: agterm shows this page on an iPhone or a second Mac through a free port there.
+            """
+            host = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
-            return self.headers.get("Host") in hosts and (
-                origin is None or origin in tuple(f"http://{host}" for host in hosts)
-            )
+            return bool(LOOPBACK.fullmatch(host)) and origin in (None, f"http://{host}")
 
         def _stream(self) -> None:
             """Says at once that the state changed. A ping tells the page that the server still works."""

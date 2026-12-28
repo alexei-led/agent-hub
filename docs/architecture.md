@@ -198,7 +198,7 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 
 ## Security limits
 
-- The server accepts requests only from its own page on this Mac.
+- The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, and the number of the task. It does not type the text of other tasks.
