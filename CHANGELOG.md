@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-29)
 
 - The list shows what waits for you first: "Needs you", "Results to read", "Session closed", then the answers of autopilot and the tasks that run. Before, autopilot stood above your questions.
 - You can open and close the parts of the list. "Autopilot decided", "Waiting" and "No task" are closed at first.
