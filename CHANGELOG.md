@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The list shows what waits for you first: "Needs you", "Results to read", "Session closed", then the answers of autopilot and the tasks that run. Before, autopilot stood above your questions.
+- You can open and close the parts of the list. "Autopilot decided", "Waiting" and "No task" are closed at first.
+- The countdown of autopilot is in a bar below the list, with "Stop".
+- A task whose session closed is in "Session closed", with "Continue" and "Drop" on its row. It does not count as a task that waits for you, and it does not mark the hub session.
+- "Undo" takes back a drop from the list or from a closed session for 10 seconds.
+- "No task" has "Track" and "Close" on each session, and one button that closes those that are idle for more than 4 hours.
+- "Done" shows the tasks by day. Only the newest day is open, with 8 tasks and "Show more".
+- If "Move to Done" cannot close the sessions, the page says why and also offers "Move to Done, keep the sessions". Before, it only refused.
+
 ## 0.4.2 (2026-12-28)
 
 - In the window for a new task, you can write again after you select an option. Before, a click on the text did not put the cursor there.

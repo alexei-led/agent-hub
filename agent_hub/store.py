@@ -596,10 +596,46 @@ class Store:
         """The user ends the task without the agent. A task that is done stays as a result to read."""
         text = "You marked this task as done." if done else "You dropped this task."
         with self.write():
-            self._drop_question(self.task(task_id), "dismiss")
+            task = self.task(task_id)
+            if task["state"] in ENDED:
+                raise HubError("this task has ended already")
+            self._drop_question(task, "dismiss")
             state = "done" if done else "failed"
             self._set(task_id, state=state, question=None, note=text, seen=int(not done))
             self._say(task_id, "user", "dismissed", text, delivered=time.time())
+
+    def restore(self, task_id: int) -> None:
+        """Take a drop back, as long as nothing else happened to the task."""
+        with self.write():
+            last = self.db.execute(
+                "select * from message where task=? order by id desc limit 1", (task_id,)
+            ).fetchone()
+            task = self.task(task_id)
+            # The agent can go on with a task without a word, or start a new one.
+            mine = self.current(task["conversation"]) if task["conversation"] else None
+            if (
+                not last
+                or last["kind"] != "dismissed"
+                or task["state"] not in ENDED
+                or (mine and mine["id"] != task_id and mine["state"] not in ENDED)
+            ):
+                raise HubError("too late, the task changed after the drop")
+            self.db.execute("delete from message where id=?", (last["id"],))
+            self.db.execute(
+                "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
+            )
+            state = self.changes(task_id)[-1]["state"]
+            said = self.messages(task_id)
+            asked = next((m["id"] for m in reversed(said) if m["kind"] == "question"), None)
+            # The note is what the last of these reports said.
+            report = next((m for m in reversed(said) if m["kind"] in ("stage", "waiting", "result")), None)
+            note = report["text"] if report else ""
+            if report and report["kind"] == "stage":
+                note = note.partition(": ")[2]
+            self._note("task.restored", task=task_id)
+            self._set(task_id, state=state, question=asked if state == "asking" else None, note=note, seen=0)
+            # The time of autopilot starts again, as after undo().
+            self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
 
     def unfinished(self, task_id: int) -> None:
         """The task is not finished, although it looks like it."""
@@ -668,17 +704,21 @@ class Store:
 
     def archive(
         self, limit: int, space: str = "", project: str = "", failed: bool = False
-    ) -> tuple[list[sqlite3.Row], int, list[str]]:
-        """The newest finished tasks, how many there are, and the projects of all of them."""
+    ) -> tuple[list[sqlite3.Row], list[sqlite3.Row], list[str]]:
+        """The newest finished tasks, how many there are on each day, and the projects of all of them."""
         ended = "from task where state in ('done','failed') and seen and (?1='' or space in (?1,''))"
         some = f"{ended} and (?2='' or checkout=?2) and (not ?3 or state='failed')"
+        dated = f"select *, (select max(at) from change where change.task=task.id) at {some}"
+        day = "date(at, 'unixepoch', 'localtime') day"
         rows = self.db.execute(
-            f"select *, (select max(at) from change where change.task=task.id) at {some} order by at desc limit ?4",
-            (space, project, failed, limit),
+            f"select *, {day} from ({dated}) order by at desc limit ?4", (space, project, failed, limit)
         ).fetchall()
-        total = self.db.execute(f"select count(*) {some}", (space, project, failed)).fetchone()[0]
+        days = self.db.execute(
+            f"select {day}, count(*) count, sum(state='failed') failed from ({dated}) group by 1 order by 1 desc",
+            (space, project, failed),
+        ).fetchall()
         projects = self.db.execute(f"select distinct checkout {ended}", (space,)).fetchall()
-        return rows, total, [row[0] for row in projects]
+        return rows, days, [row[0] for row in projects]
 
     def find(self, text: str) -> list[sqlite3.Row]:
         """Tasks with all the words, in any order and form. 'found' is the place, with marks around the words."""
