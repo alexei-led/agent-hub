@@ -29,7 +29,12 @@ const saved = (name, value) =>
   value === undefined ? localStorage.getItem(name) || "" : localStorage.setItem(name, value);
 const narrow = matchMedia("(max-width: 820px)");
 const touch = matchMedia("(pointer: coarse)");
-const NOTHING = { tasks: [], total: 0, projects: [] };
+const NOTHING = { tasks: [], total: 0, days: [], projects: [] };
+const FOLDED = { pilot: true, waits: true, bare: true }; // the parts of the list that are closed at first
+const DAY = 8, // finished tasks of a day before "Show more"
+  DAYS = 14,
+  UNDO = 10, // seconds to take a drop back
+  STALE = 4 * 3600; // a session without a task that is this long idle
 let state = { now: [], sessions: [], trouble: "", spaces: [] },
   tag = "",
   loaded = 0, // when the server answered
@@ -54,6 +59,12 @@ let chosen = location.hash.slice(1),
   asking = "", // the question of "picks" and "current"
   drawn = ["", ""],
   noteTimer;
+const folds = JSON.parse(saved("folds") || "{}"),
+  dayFolds = new Map(), // the days that the user opened or closed
+  whole = new Set(); // the days that show all their tasks
+let shownDays = DAYS,
+  restorable = [], // the dropped tasks that "Undo" still takes back, the newest first
+  closing = null; // the sessions that the second click closes
 const drafts = JSON.parse(saved("drafts") || "{}");
 
 const clock = (at) =>
@@ -139,32 +150,65 @@ function kind(x) {
 
 // The list.
 const fresh = (x) => decided(x) && now() - decided(x).at < 3600;
+const urgent = (x) => stops(x) && x.needs !== "closed"; // a closed session waits for no answer
+// The tasks of one workspace stay together.
+function byPlace(tasks) {
+  const places = tasks.map((x) => x.effort).filter((name, i, names) => name && names.indexOf(name) !== i);
+  for (const x of tasks) x.place = places.includes(x.effort) ? x.effort : "";
+  return tasks.sort(
+    (a, b) => !a.place - !b.place || a.place.localeCompare(b.place) || b.helpers - a.helpers || a.id - b.id,
+  );
+}
+// What waits for the user is first. "soon" is in the bar below the list, thus it moves nothing.
 function groups() {
   const all = [...state.now, ...state.sessions].filter(mine),
     oldest = (a, b) => a.since - b.since,
-    work = all.filter((x) => x.id && !x.needs && !fresh(x)),
-    places = work.map((x) => x.effort).filter((name, i, names) => name && names.indexOf(name) !== i);
-  for (const x of work) x.place = places.includes(x.effort) ? x.effort : "";
+    newest = (a, b) => b.since - a.since,
+    quiet = all.filter((x) => x.id && !x.needs && !fresh(x));
   return [
-    ["pilot", "Autopilot", [...all.filter((x) => x.pick), ...all.filter(fresh)]],
-    ["call", "Needs you", all.filter((x) => stops(x) && x.needs !== "result").sort(oldest)],
+    ["soon", "Autopilot", all.filter((x) => x.pick)],
+    ["call", "Needs you", all.filter((x) => urgent(x) && x.needs !== "result").sort(oldest)],
     ["results", "Results to read", all.filter((x) => x.needs === "result").sort(oldest)],
-    [
-      "work",
-      "At work",
-      work.sort(
-        (a, b) =>
-          !a.place - !b.place || a.place.localeCompare(b.place) || b.helpers - a.helpers || a.id - b.id,
-      ),
-    ],
-    ["", "Other sessions", all.filter((x) => !x.id && !x.needs)],
+    ["closed", "Session closed", all.filter((x) => x.needs === "closed").sort(newest)],
+    ["pilot", "Autopilot decided", all.filter(fresh).sort((a, b) => decided(b).at - decided(a).at)],
+    ["work", "At work", byPlace(quiet.filter((x) => x.state !== "waiting"))],
+    ["waits", "Waiting", byPlace(quiet.filter((x) => x.state === "waiting"))],
+    ["bare", "No task", all.filter((x) => !x.id && !x.needs).sort(oldest)],
   ].filter((group) => group[2].length);
 }
+const folded = (id) => folds[id] ?? !!FOLDED[id];
+// A closed part still shows the selected task.
+const visible = ([id, , tasks]) =>
+  id === "soon" || folded(id) ? tasks.filter((x) => key(x) === chosen) : tasks;
 const waiting = () => groups().flatMap(([id, , all]) => (id === "call" || id === "results" ? all : []));
 // A search finds the text. The state knows if an open task waits for the user.
 const results = () =>
   rows.tasks.filter(mine).map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id), found: x.found }));
-const order = () => (find ? results() : tab === "done" ? rows.tasks : groups().flatMap((group) => group[2]));
+// The days of Done. "want" is how many finished tasks the page must have to show this day.
+function days() {
+  let through = 0;
+  return rows.days.slice(0, shownDays).map((d, i) => {
+    const all = rows.tasks.filter((x) => x.day === d.day),
+      open = dayFolds.get(d.day) ?? i === 0,
+      max = whole.has(d.day) ? d.count : Math.min(DAY, d.count);
+    through += d.count;
+    return {
+      ...d,
+      open,
+      shown: open ? all.slice(0, max) : all.filter((x) => key(x) === chosen),
+      want: open ? through - d.count + max : 0,
+    };
+  });
+}
+// The rows on the screen, for the keys.
+const order = () =>
+  find ? results() : tab === "done" ? days().flatMap((d) => d.shown) : groups().flatMap(visible);
+const redraw = () => {
+  const focused = document.activeElement?.dataset.focus;
+  drawn[0] = "";
+  draw();
+  if (focused) document.querySelector(`[data-focus="${focused}"]`)?.focus();
+};
 
 // Text from agents becomes nodes, never markup.
 function inline(text) {
@@ -298,47 +342,105 @@ function age(x) {
   if (x.id && ended(x) && !x.needs) return now() - x.since < 86400 ? clock(x.since) : day(x.since);
   return ago(decided(x)?.at || x.since);
 }
-function row(x) {
+function row(x, compact) {
   const auto = x.pick || decided(x);
   const main = el(
     "button",
     { type: "button", class: "row", "aria-current": `${key(x) === chosen}`, onclick: () => open(key(x)) },
     el("strong", null, x.title),
-    el("small", { class: stops(x) ? "call" : "dim" }, age(x)),
+    el("small", { class: urgent(x) ? "call" : "dim" }, age(x)),
     el("span", { class: "why" }, line(x)),
     el(
       "span",
       { class: "meta" },
-      el("b", { class: auto ? "pilot" : stops(x) ? "call" : looksFinished(x) ? "good" : "" }, kind(x)),
+      el("b", { class: auto ? "pilot" : urgent(x) ? "call" : looksFinished(x) ? "good" : "" }, kind(x)),
+      x.needs === "question" && !x.open && !state.trouble && el("span", null, "Session closed"),
       x.autopilot > 0 && !ended(x) && !auto && el("span", { class: "on" }, "Autopilot on"),
       el("span", null, where(x)),
     ),
   );
-  return x.pick
-    ? el(
-        "div",
-        { class: "soon" },
-        main,
-        el(
-          "button",
-          {
-            type: "button",
-            class: "stop",
-            "aria-label": `Stop autopilot: ${x.title}`,
-            onclick: () => pilot(x),
-          },
-          "Stop",
-        ),
-      )
-    : main;
+  if (compact) main.classList.add("compact");
+  const can = actions(x);
+  return can.length ? el("div", null, main, el("div", { class: "acts" }, can)) : main;
+}
+// What the user can do with a row, without opening the task.
+function actions(x) {
+  // The row below moves up under the pointer, thus the second click of a double click must do nothing.
+  const act = (text, run, cls = "") =>
+    el(
+      "button",
+      {
+        type: "button",
+        class: `plain ${cls}`,
+        "aria-label": `${text}: ${x.title}`,
+        onclick: (e) => e.detail > 1 || run(),
+      },
+      text,
+    );
+  if (!x.id)
+    return x.agent && !x.busy && !x.needs ? [act("Track", () => track(x)), act("Close", () => shut(x))] : [];
+  if (ended(x) || x.open || state.trouble) return [];
+  return [
+    x.needs === "closed" && x.launch && !looksFinished(x) && act("Continue", () => goOn(x)),
+    looksFinished(x)
+      ? act("Mark as done", () => post("dismiss", { task: x.id, done: true }))
+      : act("Drop", () => dropNow(x), "bad"),
+  ].filter(Boolean);
 }
 const heading = (cls, text, n, more) =>
   el("h2", { class: cls }, el("span", null, text, n != null && el("b", null, ` ${n}`)), more);
+const fold = (id, open, toggle, name, n) =>
+  el(
+    "button",
+    { type: "button", class: "fold", "data-focus": id, "aria-expanded": `${open}`, onclick: toggle },
+    el("span", { "aria-hidden": "true" }, open ? "▾ " : "▸ "),
+    `${name} `,
+    el("b", null, String(n)),
+  );
 const clean = (x) =>
-  x.needs === "result" && x.state === "done" && x.left?.length > 0 && x.left.every(([, good]) => good);
+  x.needs === "result" &&
+  x.state === "done" &&
+  !x.stays &&
+  x.left?.length > 0 &&
+  x.left.every(([, good]) => good);
 async function closeAll(all) {
   for (const x of all) if (!(await post("close", { task: x.id }))) return;
   note(`${count(all.length, "result")} moved to Done.`);
+}
+// Closes the sessions that are long idle and have no task. The first click only names how many.
+function staleLink(tasks) {
+  const stale = tasks.filter((x) => x.agent && !x.busy && x.since && now() - x.since > STALE),
+    named = stale.filter((x) => closing?.includes(key(x)));
+  if (!named.length) closing = null;
+  if (!stale.length) return null;
+  const set = (value) => () => {
+    closing = value;
+    if (value) folds.bare = false; // the user sees which sessions these are
+    redraw();
+  };
+  const link = (cls, focus, run, text) =>
+    el(
+      "button",
+      { type: "button", class: cls, "data-focus": focus, onclick: (e) => e.detail > 1 || run() },
+      text,
+    );
+  if (!closing)
+    return link("link", "stale", set(stale.map(key)), `Close ${stale.length} idle > ${STALE / 3600} h`);
+  // "Keep" is last, where the first link was. It also gets the focus: a held Enter must not confirm.
+  return el(
+    "span",
+    { class: "confirm" },
+    link("link bad", null, () => closeStale(named), `Close ${count(named.length, "session")}`),
+    link("link", "stale", set(null), "Keep"),
+  );
+}
+async function closeStale(all) {
+  closing = null;
+  // A session that the hub refuses must not hold back the others. post() says why.
+  let n = 0;
+  for (const x of all) if (await post("shut", { session: x.session })) n++;
+  if (n === all.length) note(`Closed ${count(n, "session")}. You can undo this in agterm for a short time.`);
+  redraw();
 }
 function openRows() {
   const all = groups();
@@ -360,53 +462,66 @@ function openRows() {
         el("strong", null, "Nothing needs you"),
         work && el("p", { class: "dim" }, `${count(work, "task")} at work.`),
       ),
-    ...all.flatMap(([id, name, tasks]) => {
-      const done = id === "results" ? tasks.filter(clean) : [];
-      let place = "";
-      return [
-        heading(
-          id,
-          name,
-          tasks.length,
-          done.length > 0 &&
-            el(
-              "button",
-              {
-                type: "button",
-                class: "link",
-                title: "Their sessions close too. The results stay in Done.",
-                onclick: () => closeAll(done),
-              },
-              `Move ${done.length} clean to Done`,
-            ),
-        ),
-        ...tasks.flatMap((x) => {
-          const next = id === "work" && x.place !== place && (x.place || "Other");
-          place = x.place;
-          return [next && el("h3", null, next), row(x)];
-        }),
-      ];
-    }),
+    ...all
+      .filter(([id]) => id !== "soon")
+      .flatMap((group) => {
+        const [id, name, tasks] = group,
+          done = id === "results" ? tasks.filter(clean) : [],
+          more =
+            done.length > 0
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "link",
+                    title: "Their sessions close too. The results stay in Done.",
+                    onclick: () => closeAll(done),
+                  },
+                  `Move ${done.length} clean to Done`,
+                )
+              : id === "bare" && staleLink(tasks),
+          toggle = () => {
+            folds[id] = !folded(id);
+            saved("folds", JSON.stringify(folds));
+            redraw();
+          };
+        let place = "";
+        return [
+          // What needs the user cannot be closed.
+          id === "call"
+            ? heading(id, name, tasks.length)
+            : heading(id, fold(id, !folded(id), toggle, name, tasks.length), null, more),
+          ...visible(group).flatMap((x) => {
+            const next = (id === "work" || id === "waits") && x.place !== place && (x.place || "Other");
+            place = x.place;
+            return [next && el("h3", null, next), row(x, !["call", "results", "pilot"].includes(id))];
+          }),
+        ];
+      }),
   ];
 }
-function bucket(at) {
-  const midnight = new Date().setHours(0, 0, 0, 0) / 1000,
-    days = (midnight - at) / 86400;
-  return days <= 0
-    ? "Today"
-    : days <= 1
-      ? "Yesterday"
-      : days <= 6
-        ? "Last 7 days"
-        : new Date(at * 1000).toLocaleDateString("en", { month: "long", year: "numeric" });
+function dayName(iso) {
+  const at = new Date(`${iso}T00:00`),
+    back = Math.round((new Date().setHours(0, 0, 0, 0) - at) / 86400000);
+  if (back === 0 || back === 1) return back ? "Yesterday" : "Today";
+  const year = at.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return at.toLocaleDateString("en", { weekday: "short", day: "numeric", month: "short", year });
 }
 const again = (set) => {
   set();
+  closing = null;
   limit = 50;
+  shownDays = DAYS;
   load();
 };
 function doneRows() {
-  let last = "";
+  const all = days(),
+    want = Math.max(0, ...all.map((d) => d.want));
+  // The server gives the newest tasks up to a limit: an open day further back needs a larger one.
+  if (want > limit) {
+    limit = want;
+    load();
+  }
   const name = (path) => path.split("/").pop();
   return [
     el(
@@ -436,20 +551,42 @@ function doneRows() {
         ),
       ),
     ),
-    ...rows.tasks.flatMap((x) => {
-      const next = bucket(x.since) !== last && bucket(x.since);
-      last = next || last;
-      return [next && heading("", next), row(x)];
+    ...all.flatMap((d) => {
+      const toggle = () => {
+        dayFolds.set(d.day, !d.open);
+        redraw();
+      };
+      const rest = d.count - DAY;
+      return [
+        heading(
+          "",
+          fold(d.day, d.open, toggle, dayName(d.day), d.count),
+          null,
+          d.failed > 0 && el("small", { class: "bad" }, `${d.failed} failed`),
+        ),
+        ...d.shown.map((x) => row(x, true)),
+        d.open &&
+          rest > 0 &&
+          !whole.has(d.day) &&
+          button(
+            "link more",
+            () => {
+              whole.add(d.day);
+              redraw();
+            },
+            `Show ${rest} more`,
+          ),
+      ];
     }),
-    !rows.tasks.length && el("p", { class: "calm dim" }, "No finished tasks here."),
-    rows.total > rows.tasks.length &&
+    !rows.days.length && el("p", { class: "calm dim" }, "No finished tasks here."),
+    rows.days.length > shownDays &&
       button(
         "plain more",
         () => {
-          limit += 50;
-          load();
+          shownDays += DAYS;
+          redraw();
         },
-        `Show ${Math.min(50, rows.total - rows.tasks.length)} older`,
+        "Show older days",
       ),
   ];
 }
@@ -462,7 +599,7 @@ function foundRows() {
       null,
       button("link", clearFind, "Clear ", kbd("Esc")),
     ),
-    ...all.map(row),
+    ...all.map((x) => row(x)),
     !all.length && el("p", { class: "calm dim" }, "No task has all these words."),
   ];
 }
@@ -493,12 +630,75 @@ function drawList() {
     turn,
   );
   $("list").replaceChildren(
-    ...(find ? foundRows() : tab === "done" ? doneRows() : openRows()).filter(Boolean),
+    ...(find ? foundRows() : tab === "done" ? doneRows() : openRows()).flat().filter(Boolean),
   );
+  drawBar();
   const on = state.now.filter((x) => x.autopilot && !ended(x)).length;
   $("version").textContent =
     `${on ? `Autopilot on in ${count(on, "task")} · ` : ""}agent-hub ${state.version || ""}`;
 }
+
+// Below the list: what has little time, the countdown of autopilot and "Undo".
+function drawBar() {
+  const line = (inside, id, name, run, label) =>
+    el(
+      "div",
+      { class: "pending", role: "status" },
+      inside,
+      el("button", { type: "button", id, class: "stop", "aria-label": label, onclick: run }, name),
+    );
+  $("bar").replaceChildren(
+    ...state.now
+      .filter((x) => x.pick && mine(x))
+      .map((x) =>
+        line(
+          button(
+            "say",
+            () => open(key(x)),
+            el("span", null, `Answers “${oneLine(x.pick[0])}” `, countdown(x)),
+            el("small", { class: "dim" }, x.title),
+          ),
+          null,
+          "Stop",
+          () => pilot(x),
+          `Stop autopilot: ${x.title}`,
+        ),
+      ),
+    ...restorable.map((drop, i) =>
+      line(
+        el("span", { class: "say" }, `Dropped “${drop.title}”`),
+        i ? null : "restore",
+        "Undo",
+        () => restore(drop),
+        `Undo the drop: ${drop.title}`,
+      ),
+    ),
+  );
+}
+function forget(drop) {
+  clearTimeout(drop.timer);
+  restorable = restorable.filter((other) => other !== drop);
+  redraw();
+}
+const dropNow = (x) =>
+  once(x, async () => {
+    if (!(await post("dismiss", { task: x.id }))) return;
+    const drop = { id: x.id, title: x.title };
+    drop.timer = setTimeout(() => forget(drop), UNDO * 1000);
+    restorable.unshift(drop);
+    redraw();
+  });
+async function restore(drop) {
+  if (!restorable.includes(drop)) return;
+  forget(drop);
+  await post("restore", { task: drop.id });
+  redraw();
+}
+const shut = (x) =>
+  once(x, async () => {
+    if (await post("shut", { session: x.session }))
+      note(`Closed “${x.title}”. You can undo this in agterm for a short time.`);
+  });
 
 // One task.
 const NAMES = {
@@ -829,7 +1029,8 @@ function resultCard(x, head) {
     dirty = x.left?.some(([, good]) => !good),
     shared = state.now.some((y) => y.id !== x.id && y.session === x.session && !ended(y)),
     ask = dirty && x.reachable && !shared,
-    close = () => finish(x, "close", "Moved to Done.");
+    close = () => finish(x, "close", "Moved to Done."),
+    keep = () => finish(x, "close", "Moved to Done. The sessions stay open.", { keep: true });
   return card(
     "you",
     head,
@@ -845,9 +1046,15 @@ function resultCard(x, head) {
         null,
         el("h3", null, "Move to Done does this"),
         checks([
-          x.open && !shared
-            ? [`Closes ${count(1 + x.helpers, "session")}. You can undo this in agterm for a short time`]
-            : [shared ? "The session stays open, the agent has a new task" : "The session is closed already"],
+          x.stays
+            ? [`The hub cannot close the sessions now: ${x.stays}`, false]
+            : x.open && !shared
+              ? [`Closes ${count(1 + x.helpers, "session")}. You can undo this in agterm for a short time`]
+              : [
+                  shared
+                    ? "The session stays open, the agent has a new task"
+                    : "The session is closed already",
+                ],
           ["All that was said stays in Done"],
         ]),
       ),
@@ -863,7 +1070,9 @@ function resultCard(x, head) {
     ),
     // The key 1 must not change its meaning when the facts from git arrive.
     options(
-      option(1, dirty ? "Move to Done, keep the files" : "Move to Done", "", close, { primary: !ask }),
+      option(1, dirty ? "Move to Done, keep the files" : "Move to Done", "", close, {
+        primary: !ask && !x.stays,
+      }),
       ask &&
         option(
           2,
@@ -872,6 +1081,8 @@ function resultCard(x, head) {
           () => reply(x, { text: CLEAN }),
           { primary: true },
         ),
+      // Last, thus the keys 1 and 2 keep their meaning when a session becomes idle.
+      x.stays && option(ask ? 3 : 2, "Move to Done, keep the sessions", "", keep, { primary: !ask }),
     ),
     write(x, "Or write what to do next"),
   );
@@ -936,32 +1147,36 @@ function mainCard(x) {
   }
   if (x.needs === "closed")
     return card(
-      "you",
-      head,
+      "",
+      `Session closed · ${ago(x.since)}`,
       h2("The session closed before the task was finished"),
-      x.launch
-        ? options(
-            option(
-              1,
-              "Continue in a new session",
-              `${x.launch}. The agent reads what was said.`,
-              () => goOn(x),
-              {
-                primary: true,
-              },
-            ),
-          )
-        : el(
-            "p",
-            null,
-            inline(`No launch command fits. In a new session, run \`agent-hub resume ${x.id}\`.`),
+      el("p", { class: "dim" }, "Nothing starts until you select it."),
+      options(
+        option(1, "Drop task", `No new session starts. You can undo this for ${UNDO} s.`, () => dropNow(x)),
+        x.launch &&
+          option(2, "Continue in a new session", `${x.launch}. The agent reads what was said.`, () =>
+            goOn(x),
           ),
+        option(x.launch ? 3 : 2, "Mark as done", "Without a result from the agent.", () =>
+          post("dismiss", { task: x.id, done: true }),
+        ),
+      ),
+      !x.launch &&
+        el("p", null, inline(`No launch command fits. In a new session, run \`agent-hub resume ${x.id}\`.`)),
     );
+  const drop = restorable.find((other) => other.id === x.id);
   if (ended(x))
     return card(
       "",
       `${kind(x)} · ${day(x.since)} ${clock(x.since)}`,
       markdown(x.messages.findLast((m) => m.kind === "result")?.text || x.note || "There is no result."),
+      // On a phone, the bar below the list is not on the screen of a task.
+      drop &&
+        el(
+          "div",
+          { class: "actions" },
+          button("plain", () => restore(drop), "Undo the drop ", kbd("u")),
+        ),
       write(x, x.open ? "Write what to do next" : "Write what to do next. A new session continues"),
     );
   if (!x.id)
@@ -1289,6 +1504,7 @@ function draw(force) {
       sent && Date.now() < sent.until,
       waiting().map(key),
       state.now.filter((x) => x.pick).map(key),
+      restorable.map((drop) => drop.id),
       minute,
       lost,
     ]);
@@ -1343,7 +1559,9 @@ addEventListener("popstate", () => {
 async function turn(to) {
   tab = to;
   find = $("find").value = "";
+  closing = null;
   limit = 50;
+  shownDays = DAYS;
   await load();
   $("list").scrollTop = 0;
   if (!narrow.matches && order()[0]) open(key(order()[0]), true);
@@ -1406,8 +1624,8 @@ function stay(x, text, undo) {
   draw(true);
   if (undo) setTimeout(() => draw(), 3700);
 }
-const finish = (x, action, text) =>
-  once(x, async () => (await post(action, { task: x.id })) && stay(x, text));
+const finish = (x, action, text, more) =>
+  once(x, async () => (await post(action, { task: x.id, ...more })) && stay(x, text));
 // typed: the text comes from the user, not from a button that asks the agent for something.
 const reply = (x, { text = "", answers, undo, typed }) =>
   once(x, async () => {
@@ -1862,7 +2080,7 @@ function drawSimilar(tasks) {
           "",
           () => goTo(key(x)),
           el("span", null, x.title),
-          el("small", { class: stops(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
+          el("small", { class: urgent(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
         ),
       ),
   );
@@ -1989,7 +2207,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
 const KEYS = [
   ["1 to 9", "Select an answer"],
   ["Enter", "Send the answers, or open the next task"],
-  ["u", "Undo the answer"],
+  ["u", "Undo the answer, or a drop"],
   ["r", "Write to the agent"],
   ["e", "Ask for a simpler question"],
   ["a", "Autopilot on or off for this task"],
@@ -2041,7 +2259,7 @@ addEventListener("keydown", (e) => {
   if (/^[1-9]$/.test(e.key))
     document.querySelectorAll(x?.question && !sent ? ".current .opt" : ".card .opt")[e.key - 1]?.click();
   else if (e.key === "Enter" && e.target === document.body) ($("next") || $("sendall"))?.click();
-  else if (e.key === "u") $("undo")?.click();
+  else if (e.key === "u") ($("undo") || $("restore"))?.click();
   else if (e.key === "j" || e.key === "ArrowDown") go(all[at + 1]);
   else if (e.key === "k" || e.key === "ArrowUp") go(all[at - 1]);
   else if (e.key === "r") document.querySelector(".current [data-say], [data-say]")?.focus();

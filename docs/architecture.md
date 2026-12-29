@@ -76,7 +76,7 @@ stateDiagram-v2
 
 When a turn ends without a reason, the hub first asks the agent one time. Then it shows you the last words of the agent.
 
-On the page, you can end a task from each state: "Drop task" makes it `failed`, "Mark as done" makes it `done`.
+On the page, you can end a task from each state: "Drop task" makes it `failed`, "Mark as done" makes it `done`. "Undo" after "Drop" on a row gives the task its state, question and note back, as long as nothing else happened to it.
 
 The hub does not end a task, because a wrong guess would hide work. It calculates the hint "Looks finished" for an open task when the agent does not work and asks nothing, and one of these is true:
 
@@ -224,7 +224,7 @@ The store writes its events after the commit, so a change that was rolled back i
 | The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
-| The session closes | The task moves to "Needs you". You can continue it. |
+| The session closes | The task moves to "Session closed". You can continue or drop it. An open question stays in "Needs you". |
 | agterm does not answer | The page shows the error and the last known sessions. |
 | `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
 | `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |

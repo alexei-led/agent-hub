@@ -733,6 +733,9 @@ def test_results_wait_for_the_user_and_then_go_to_done(hub, store, agterm, monke
     agterm["T5"] = node("T5", "completed")
     agterm["T6"] = {**node("T6", "active"), "parent": "T5"}
     assert hub("POST", "/api/close", {"task": 6})[0] == 409  # a companion works
+    stays = {t["id"]: t["stays"] for t in View(store).state()["now"]}  # a new view reads the tree now
+    assert "still works" in stays[6] and not stays[2]  # task 2 has no open session
+    assert hub("POST", "/api/close", {"task": 7, "keep": True})[0] == 200 and not closed
     agterm["T6"]["status"] = "blocked"
     assert hub("POST", "/api/close", {"task": 6})[0] == 409  # or asks the user something
     agterm["T6"]["status"] = "completed"
@@ -746,10 +749,63 @@ def test_results_wait_for_the_user_and_then_go_to_done(hub, store, agterm, monke
         assert hub("POST", "/api/close", {"task": number})[0] == 200
     assert closed == ["T5"]
     titles, total, projects = done(limit=2)
-    assert (len(titles), total, sorted(projects)) == (2, 5, ["/code/docs", "/code/shop"])
-    assert set(done(project="/code/docs")[0]) == {"Task 0", "Task 2"}
+    assert (len(titles), total, sorted(projects)) == (2, 6, ["/code/docs", "/code/shop"])
+    days = json.loads(hub("GET", "/api/done?limit=1")[1])["days"]
+    assert [(d["count"], d["failed"]) for d in days] == [(6, 2)]
+    assert set(done(project="/code/docs")[0]) == {"Task 0", "Task 2", "Task 6"}
     assert done(failed=1)[0] == ["The own task of the companion", "Task 0"]
     assert hub("GET", "/api/done?limit=x")[0] == 400
+
+
+@pytest.mark.parametrize(
+    "report, state, note",
+    [
+        (lambda s: ask(s, 1), "asking", "read the code"),
+        (lambda s: s.wait(LEAD, "CI of pull request 7"), "waiting", "CI of pull request 7"),
+        (lambda s: s.stage(LEAD, "reviewing", "the diff", []), "working", "the diff"),
+    ],
+    ids=["question", "wait", "stage"],
+)
+def test_a_dropped_task_comes_back_as_it_was(store, task, report, state, note):
+    store.stage(LEAD, "analyzing", "read the code", [])
+    report(store)
+    before = dict(store.task(task))
+    store.dismiss(task)
+    store.restore(task)
+    after = store.task(task)
+    assert (after["state"], after["note"], after["question"]) == (state, note, before["question"])
+    with pytest.raises(HubError):
+        store.restore(task)  # nothing is dropped now
+    store.dismiss(task)
+    with pytest.raises(HubError):
+        store.dismiss(task, done=True)  # a second end would hide what restore must undo
+    store.resume(LEAD, task)  # the agent goes on, and resume says nothing
+    with pytest.raises(HubError):
+        store.restore(task)
+    assert store.task(task)["state"] == "working"
+
+
+@pytest.mark.parametrize(
+    "session, companion, status",
+    [
+        ("S7", "completed", 200),
+        ("S7", "active", 409),
+        ("S7", "blocked", 409),
+        ("S1", "completed", 409),
+        ("S8", "completed", 409),
+    ],
+    ids=["idle", "companion-works", "companion-asks", "has-a-task", "no-agent"],
+)
+def test_the_user_closes_only_an_idle_session_without_a_task(
+    hub, task, agterm, monkeypatch, session, companion, status
+):
+    closed: list[str] = []
+    monkeypatch.setattr(term, "ctl", lambda *args: closed.append(args[-1]) or "")
+    monkeypatch.setattr(term, "screen", lambda _: "")
+    agterm["S7"] = runs("claude", "completed")
+    agterm["S9"] = {**node("S9", companion), "parent": "S7"}
+    assert hub("POST", "/api/shut", {"session": session})[0] == status
+    assert closed == ([session] if status == 200 else [])
 
 
 @pytest.mark.parametrize(

@@ -43,7 +43,7 @@ LOOK, EVENTS_AGE = 0.05, 5
 QUIET = {"session.selected", "pane.focused", "progress", "message", "notify", "opener.run"}
 STREAMS, PING = 8, 3
 # Actions that drive agterm. Only one runs at a time, so that two clicks do not start two sessions.
-TERMINAL = ("begin", "track", "say", "continue", "close")
+TERMINAL = ("begin", "track", "say", "continue", "close", "shut")
 HOLD, START = 4, 25
 TRACK = (
     f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
@@ -189,8 +189,13 @@ class View:
 
     def done(self, limit: str = "50", space: str = "", project: str = "", failed: str = "") -> dict[str, Any]:
         with self.lock:
-            rows, total, projects = self.store.archive(int(limit), space, project, bool(failed))
-        return {"tasks": [self._row(row, row["at"]) for row in rows], "total": total, "projects": projects}
+            rows, days, projects = self.store.archive(int(limit), space, project, bool(failed))
+        return {
+            "tasks": [self._row(row, row["at"]) for row in rows],
+            "total": sum(day["count"] for day in days),
+            "days": [dict(day) for day in days],
+            "projects": projects,
+        }
 
     def similar(self, text: str = "", project: str = "") -> list[dict[str, Any]]:
         """Up to three tasks that look like the draft of a new one."""
@@ -200,7 +205,7 @@ class View:
 
     @staticmethod
     def _row(row: sqlite3.Row, since: float) -> dict[str, Any]:
-        keep = ("id", "title", "note", "state", "space", "kind", "account", "router", "found")
+        keep = ("id", "title", "note", "state", "space", "kind", "account", "router", "found", "day")
         short = {key: row[key] for key in keep if key in row.keys()}  # noqa: SIM118
         return {**short, "needs": "", "repos": [Path(row["checkout"]).name], "since": since}
 
@@ -320,7 +325,10 @@ class View:
             try:
                 tasks = [task for task in state["now"] if task["needs"] and not task["pick"]]
                 self.tell(tasks)
-                waits = tasks or [other for other in state["sessions"] if other["needs"]]
+                # A closed session waits for no answer, thus it does not mark the hub.
+                waits = [task for task in tasks if task["needs"] != "closed"] or [
+                    other for other in state["sessions"] if other["needs"]
+                ]
                 mark = "blocked" if waits else "idle"
                 if mark != self.marked:
                     term.ctl("session", "status", mark, "--target", OWN)
@@ -378,6 +386,7 @@ class View:
         else:
             self.ending.pop(row["id"], None)
             self.left.pop(row["id"], None)  # the next result can leave something different
+        opened = open_tasks(self.store) if needs == "result" and node else {}
         stopped = node and needs == "terminal"
         text, dialog = self._shown(node) if stopped else ("", "")
         said = self.store.messages(row["id"]) if full else self.store.highlights(row["id"])
@@ -415,6 +424,10 @@ class View:
             "helpers": sum(other.get("parent") == row["session"] for other in sessions.values()),
             "pick": self.store.pick(row),
             "finished": finished,
+            # Why "Move to Done" must leave the sessions of a result open.
+            "stays": held(sessions, row["session"], opened)
+            if needs == "result" and node and row["session"] not in opened
+            else "",
             "left": self.left.get(row["id"], (0, None))[1],  # None: not known yet
             "open": bool(node),
             # Without the hooks, or after /clear, nothing in that pane can take a message.
@@ -657,22 +670,49 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     store.continued(task["id"], session, command)
 
 
-def close(store: Store, task: sqlite3.Row, reread: Reread) -> None:
-    """The user read the result: the session goes, the task stays in Done."""
+def open_tasks(store: Store) -> dict[str, int]:
+    """The task that is open in each session."""
+    return {task["session"]: task["id"] for task in store.tasks(time.time())}
+
+
+def held(sessions: dict[str, dict[str, Any]], session: str, opened: dict[str, int]) -> str:
+    """Why the hub must not close this session. agterm closes its companions with it."""
+    team = [sessions[session], *(other for other in sessions.values() if other.get("parent") == session)]
+    if any(member.get("status") in ("active", "blocked") or member.get("reviews") for member in team):
+        return "an agent of this session still works or asks something, look at its terminal first"
+    if number := next((opened[member["id"]] for member in team if member["id"] in opened), 0):
+        return f"a companion of this session has its own open task {number}"
+    return ""
+
+
+def shut(store: Store, session: str, reread: Reread) -> None:
+    """The user closes a session that has no task."""
+    sessions = term.sessions()
+    node = sessions.get(session)
+    if not node or session == OWN or node.get("parent") or not term.agent(node):
+        raise HubError("no Claude Code or Pi in this session")
+    opened = open_tasks(store)
+    if session in opened or any(task["session"] == session for task in store.results()):
+        raise HubError("this session has a task")
+    if why := held(sessions, session, opened):
+        raise HubError(why)
+    if term.question_on(term.screen(session)):  # agterm does not mark each question as blocked
+        raise HubError("the agent in this session asks something, look at its terminal first")
+    term.ctl("session", "close", "--undoable", "--target", session)
+    reread()
+
+
+def close(store: Store, task: sqlite3.Row, reread: Reread, keep: bool = False) -> None:
+    """The user read the result: the task stays in Done. The session goes, unless the user keeps it."""
     if task["state"] not in ENDED:
         raise HubError("this task has no result yet")
     sessions = term.sessions()
-    node = sessions.get(task["session"])
-    if node:
-        opened = {other["session"]: other["id"] for other in store.tasks(time.time())}
+    if task["session"] in sessions and not keep:
+        opened = open_tasks(store)
         if task["session"] in opened:
             return store.read(task["id"])  # the agent has a new task in this session
-        # agterm closes the companions with their lead.
-        team = [node, *(other for other in sessions.values() if other.get("parent") == task["session"])]
-        if any(member.get("status") in ("active", "blocked") for member in team):
-            raise HubError("an agent of this task still works or asks something, look at its terminal first")
-        if number := next((opened[member["id"]] for member in team if member["id"] in opened), 0):
-            raise HubError(f"a companion of this task has its own open task {number}")
+        if why := held(sessions, task["session"], opened):
+            raise HubError(why)
         term.ctl("session", "close", "--undoable", "--target", task["session"])
         reread()
     store.read(task["id"])
@@ -715,12 +755,16 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         store.autopilot(int(body["task"]), bool(body["on"]))
     elif name == "dismiss":
         store.dismiss(int(body["task"]), bool(body.get("done")))
+    elif name == "restore":
+        store.restore(int(body["task"]))
     elif name == "unfinished":
         store.unfinished(int(body["task"]))
     elif name == "continue":
         proceed(store, store.task(int(body["task"])), reread)
     elif name == "close":
-        close(store, store.task(int(body["task"])), reread)
+        close(store, store.task(int(body["task"])), reread, bool(body.get("keep")))
+    elif name == "shut":
+        shut(store, str(body["session"]), reread)
     else:
         raise HubError(f"no action {name}")
     return {}

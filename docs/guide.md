@@ -14,13 +14,19 @@ The left side is the list of tasks. The right side is one task, with all that yo
 
 The page stays on the task after your answer. You select when to go to the next one. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
 
-| List | Contents |
+The list shows what waits for you first:
+
+| Part of the list | Contents |
 |---|---|
-| Autopilot | Questions that [autopilot](#autopilot) answers now, and its answers of the last hour |
-| Needs you | Questions and stops. The longest wait is first |
+| Needs you | Questions and stops. The longest wait is first. This part is always open |
 | Results to read | [Finished tasks](#the-end-of-a-task) that you did not move to Done |
+| Session closed | [Tasks whose session closed](#a-closed-session) before the end |
+| Autopilot decided | Questions that [autopilot](#autopilot) answered in the last hour |
 | At work | Tasks that continue without you, by agterm workspace |
-| Other sessions | Claude Code and Pi sessions without a task that you can [track](#track-a-session-that-already-runs) |
+| Waiting | Tasks that wait for a check, a review or another task |
+| No task | Claude Code and Pi sessions [without a task](#sessions-without-a-task) |
+
+Push the name of a part to open or close it. "Autopilot decided", "Waiting" and "No task" are closed at first. The page remembers what you select.
 
 The colored word in each row says what the task is: a decision, a permission, a stop, a result. Orange means that you must act.
 
@@ -30,7 +36,7 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 |---|---|
 | `1` to `9` | Select this answer |
 | `Enter` | Send the answers, then go to the next task that needs you |
-| `u` | Take the answer back |
+| `u` | Take the answer back, or a task that you dropped from the list |
 | `r` `e` | Write to the agent, or ask for a simpler question |
 | `j` `k` | Go to the next or previous task |
 | `a` | Start or stop autopilot for this task |
@@ -111,7 +117,7 @@ To start a team in a session that already runs, tell its agent: "Work as a team,
 
 ## Track a session that already runs
 
-You do not have to start an agent again, also when it has worked for days. Select the session in "Other sessions" and push "Track this session".
+You do not have to start an agent again, also when it has worked for days. Open "No task" and push "Track".
 
 ```mermaid
 flowchart LR
@@ -147,9 +153,22 @@ Only the agent or you end a task. If a task is open but looks finished, the page
 
 A result shows what the agent left in git: files that are not committed, commits that are not pushed, a worktree or a branch that is not removed. The hub only reads git. "Ask the agent to clean up" sends the agent back to work. The agent asks you before it discards work.
 
-"Move to Done" closes the session of the agent and its companions. You can undo this in agterm for a short time. The hub refuses it while one of them works, asks something or has its own open task. "Move 3 clean to Done" does this for all results that left nothing in git.
+"Move to Done" closes the session of the agent and its companions. You can undo this in agterm for a short time. While one of them works, asks something, shows a review or has its own open task, the hub cannot close them. The page says why, and offers "Move to Done, keep the sessions" too. "Move 3 clean to Done" does this for all results that left nothing in git.
 
-The view "Done" shows the finished tasks by date, with the newest first. Select a project, or only the failed and dropped tasks. All that was said stays.
+The view "Done" shows the finished tasks by day, with the newest first. Only the newest day is open. An open day shows 8 tasks, and "Show more" shows the rest. Select a project, or only the failed and dropped tasks. All that was said stays.
+
+## A closed session
+
+If you close a session before its task is finished, the task goes to "Session closed". It does not count as a task that waits for you, and no new session starts until you select it.
+
+- "Drop" ends the task with no result. It is in Done. "Undo" brings it back for 10 seconds.
+- "Continue" starts a new session with the same agent. The agent reads what was said.
+
+A task that has an open question stays in "Needs you", also with a closed session. Its row says "Session closed" and has "Drop". An answer starts a new session.
+
+## Sessions without a task
+
+"No task" shows the Claude Code and Pi sessions for which there is no task. For each, "Track" asks the agent to open a task, and "Close" closes the session. "Close 2 idle > 4 h" closes all that did nothing for 4 hours. It asks you once more before it closes them. The hub never closes a session by itself, and it does not close one that works or asks something. You can undo a close in agterm for a short time.
 
 ## Notifications
 
@@ -178,7 +197,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. The task goes to the top of the list, and the question shows the time that is left. "Stop, I decide" turns autopilot off. It also turns off when you start to write or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
@@ -196,7 +215,7 @@ flowchart LR
 
 > Start autopilot only for a task that you do not want to control. It also takes a recommendation to merge, and the agent accepts this as your approval.
 
-When autopilot answers, agterm shows a notification. The list shows the answer until the agent reports its next step, and the task shows all answers of autopilot with their time.
+When autopilot answers, agterm shows a notification. "Autopilot decided" shows the answer for one hour or until the agent reports its next step, and the task shows all answers of autopilot with their time.
 
 An agent can leave a question to you, but it must give one of these reasons. The page shows the reason.
 

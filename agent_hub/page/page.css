@@ -325,16 +325,60 @@ mark {
   font-size: 12px;
   white-space: nowrap;
 }
-.soon {
-  position: relative;
+#list h2 .fold {
+  padding: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: left;
 }
-.soon .row {
-  padding-right: 74px;
+.confirm {
+  display: flex;
+  gap: 12px;
+}
+.row.compact {
+  padding-block: 4px;
+}
+.row.compact .why:not(:has(mark)) {
+  display: none;
+}
+.row.compact strong {
+  font-weight: 500;
+  -webkit-line-clamp: 1;
+}
+.acts {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 6px;
+}
+.acts .plain {
+  padding: 2px 9px;
+}
+/* Below the list, thus a countdown is in sight and never above a question. */
+#bar {
+  max-height: 40%;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+#bar:empty {
+  display: none;
+}
+.pending {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  font-size: 14px;
+}
+.pending .say {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.pending .say b {
+  color: var(--pilot);
 }
 .stop {
-  position: absolute;
-  top: 8px;
-  right: 10px;
+  flex: none;
   padding: 4px 12px;
   border: 1px solid var(--edge);
   border-radius: 8px;
@@ -969,6 +1013,9 @@ input[type="checkbox"] {
   }
   .choices button {
     padding: 10px 8px;
+  }
+  #list h2 .fold {
+    min-height: 32px;
   }
   #similar button {
     min-height: 40px;
