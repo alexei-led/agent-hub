@@ -24,6 +24,10 @@ SOURCES = (
     ("<cross-session-message", "peer"),
     ("<agent-message", "peer"),
 )
+# Seconds. Claude Code writes a prompt and its origin into the transcript about 0.2 s after this hook starts.
+WRITTEN = 3
+RECENT = 5
+TAIL = 1 << 20  # bytes
 
 
 def here(kind: str, conversation: str, router: str = "") -> Agent | None:
@@ -90,6 +94,34 @@ def last_turn(event: dict) -> tuple[str, str]:
     return said[-1500:], ""
 
 
+def origin(event: dict, prompt: str) -> str:
+    """Who wrote a prompt that looks typed: the input of the hook is the same for a scheduled or a plugin prompt."""
+    start = time.time()
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(start - RECENT))
+    while time.time() < start + WRITTEN:
+        try:
+            with open(event["transcript_path"], "rb") as file:
+                file.seek(max(0, file.seek(0, os.SEEK_END) - TAIL))
+                lines = file.read().decode(errors="replace").splitlines()
+        except (KeyError, TypeError, OSError):
+            lines = []
+        for line in reversed(lines):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("type") != "user" or not entry.get("promptSource") or entry["timestamp"] < since:
+                continue
+            content = entry["message"]["content"]
+            if not isinstance(content, str):
+                content = "\n".join(part.get("text", "") for part in content)
+            if prompt in content:  # Claude Code puts its own words around the prompt of a plugin
+                kind = (entry.get("origin") or {}).get("kind")
+                return ("scheduled" if entry.get("isMeta") else "user") if kind in (None, "human") else kind
+        time.sleep(0.1)
+    return "user"
+
+
 def claude(store: Store) -> int:
     """Claude Code hook with asyncRewake: exit 2 starts a turn with what stands on stderr."""
     event = json.load(sys.stdin)
@@ -102,6 +134,8 @@ def claude(store: Store) -> int:
         prompt = str(event.get("prompt") or "").lstrip()
         source = next((name for start, name in SOURCES if prompt.startswith(start)), "user")
         task = store.current(agent.conversation)
+        if source == "user" and task and task["question"]:
+            source = origin(event, prompt.rstrip())
         if not task:  # did the user act in a session that the page showed as blocked?
             log.write("prompt.submitted", source, session=agent.session)
         if source not in ("notice", "background"):

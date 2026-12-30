@@ -53,6 +53,8 @@ Claude Code tells the agent that a text from a hook is not from the user, thus n
 
 The hook also types an answer of autopilot. This text starts with "Autopilot", so the agent and the transcript show who decided. The reminder about a turn without a reason is not from you, and the hook never types it. In Pi, the extension sends the answer as a user message.
 
+A question closes when you type in the terminal of its agent. The hook gets the same input for a prompt that you typed, a scheduled prompt and a prompt of a plugin. Thus, if a question is open, the hook waits up to 3 seconds for the entry in the transcript, which has the origin of the prompt. If it does not find the entry, it takes the prompt as yours.
+
 ## A task writes to a task
 
 ```mermaid
