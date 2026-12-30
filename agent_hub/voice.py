@@ -98,6 +98,7 @@ def text(sound: Path) -> str:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired) as error:

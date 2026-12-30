@@ -7,6 +7,7 @@ import re
 import secrets
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agent_hub import log
 from agent_hub.store import HubError
@@ -22,12 +23,12 @@ SOUNDS = {
     "aiff": "audio/aiff",
 }
 NAME = re.compile(rf"[0-9a-f]{{32}}\.({'|'.join([*IMAGES, *SOUNDS])})")
-HEIC = (b"heic", b"heix", b"hevc", b"mif1", b"msf1")
+HEIC = (b"heic", b"heix", b"hevc", b"mif1", b"msf1", b"avif", b"avis")
 # The page would paste the clipboard itself, but agterm gives a page no pasted files.
 CLIPBOARD = """
 ObjC.import("AppKit");
-function run([name, path]) {
-  const board = name ? $.NSPasteboard.pasteboardWithName(name) : $.NSPasteboard.generalPasteboard;
+function run([path]) {
+  const board = $.NSPasteboard.generalPasteboard;
   let data = board.dataForType("public.png");
   if (data.isNil()) {
     const tiff = board.dataForType("public.tiff");
@@ -57,9 +58,11 @@ def ending(data: bytes) -> str:
         return "heic" if data[8:12] in HEIC else "m4a"
     if data[:4] == b"FORM" and data[8:12] in (b"AIFF", b"AIFC"):
         return "aiff"
-    if data[:4] == b"caff":
+    if data[:6] == b"caff\x00\x01":
         return "caf"
-    if data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE6 == 0xE2):
+    if (data[:3] == b"ID3" and data[3:4] in (b"\x02", b"\x03", b"\x04")) or (
+        len(data) > 1 and data[0] == 0xFF and data[1] & 0xE6 == 0xE2
+    ):
         return "mp3"
     return ""
 
@@ -96,25 +99,24 @@ def keep(data: bytes) -> str:
     return new.name
 
 
-def paste(board: str = "") -> str:
+def paste() -> str:
     """The image in the clipboard of this Mac. It reads nothing else from there."""
-    folder().mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = folder() / f"{secrets.token_hex(16)}.png"
-    try:
-        done = subprocess.run(
-            ["osascript", "-l", "JavaScript", "-", board, str(path)],
-            check=False,
-            capture_output=True,
-            input=CLIPBOARD,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise HubError(f"cannot read the clipboard: {type(error).__name__}") from error
-    if done.returncode or done.stdout.strip() != "saved":
-        raise HubError("the clipboard of the Mac has no image")
-    os.chmod(path, 0o600)
-    return path.name
+    with TemporaryDirectory() as place:
+        path = Path(place) / "clipboard.png"
+        try:
+            done = subprocess.run(
+                ["osascript", "-l", "JavaScript", "-", str(path)],
+                check=False,
+                capture_output=True,
+                input=CLIPBOARD,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise HubError(f"cannot read the clipboard: {type(error).__name__}") from error
+        if done.returncode or done.stdout.strip() != "saved":
+            raise HubError("the clipboard of the Mac has no image")
+        return keep(path.read_bytes())
 
 
 def find(name: str) -> Path:
@@ -139,7 +141,5 @@ def told(names: list[str]) -> str:
     images = [f"- {find(name)}" for name in names if not sound(name)]
     parts = ["Images of the user. Open each one first:\n" + "\n".join(images)] if images else []
     if any(map(sound, names)):
-        parts.append(
-            "The user spoke this text. Names and technical terms can be wrong: check what they mean."
-        )
+        parts.append("Words from a voice note can be wrong, mostly names and terms: check what they mean.")
     return "\n\n".join(parts)

@@ -7,12 +7,11 @@ close it, start it again, or run a different agent there.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
-from agent_hub import config, term
-from agent_hub.store import HubError, Store
+from agent_hub import config, log, term
+from agent_hub.store import Agent, HubError, Store
 
 MARK = "agent-hub router: "
 SPACE = "agent-hub"  # the workspace of agterm that also has the hub
@@ -122,26 +121,25 @@ def start(accounts: config.Config, account: str) -> str:
     return session
 
 
-def here(accounts: config.Config, account: str) -> None:
-    """This session becomes the router, and no other one is it."""
-    settings(accounts, account)
-    own = os.environ.get("AGTERM_SESSION_ID", "")
-    sessions = term.sessions()
-    if own not in sessions:
-        raise HubError("run this in the session that becomes the router")
+def here(accounts: config.Config, agent: Agent, account: str) -> Path:
+    """This session becomes the router, and no other one is it. Returns its rules."""
+    chosen = settings(accounts, account)
+    if agent.account != account:
+        raise HubError(f"this agent runs on {agent.account}, not on {account}")
+    place, sessions = folder(account, chosen), term.sessions()
+    prepare(place)
     for key in marked(sessions).get(account, []):
-        if key != own:
+        if key != agent.session:
             term.ctl("session", "context", "--clear", "--target", key)
-    term.ctl("session", "context", MARK + account, "--target", own)
+    term.ctl("session", "context", MARK + account, "--target", agent.session)
+    return place / "AGENTS.md"
 
 
-def ask(store: Store, accounts: config.Config, text: str, project: str, images: int) -> int:
+def ask(store: Store, accounts: config.Config, account: str, text: str, selected: str, images: int) -> int:
     """Types the text in the terminal of the router. The answer comes with agent-hub route."""
-    owner = accounts.owner(project, []) if project else ""
-    account = owner if owner in accounts.router else next(iter(accounts.router), "")
-    if project and accounts.secret(owner) and owner != account:
-        raise HubError(f"the router of {account} must not read the work of {owner or 'an unknown account'}")
-    settings(accounts, account)
+    rules = folder(account, settings(accounts, account)) / "AGENTS.md"
+    if not text:
+        raise HubError("write the text first")
     sessions = term.sessions()
     now = state(accounts, sessions)[account]
     if now["why"]:
@@ -152,13 +150,30 @@ def ask(store: Store, accounts: config.Config, text: str, project: str, images: 
     pane = next((surface["paneID"] for surface in node.get("surfaces", []) if surface["kind"] == "left"), "")
     if node.get("status") == "active":
         raise HubError("the router works now: select the place yourself, or try again")
+    # The mark stays when a different agent starts in the session.
+    agent = store.agent_in(pane)
+    if not agent or agent.kind != term.agent(node):
+        raise HubError("the hub does not know the agent of the router yet: send it a message in its terminal")
+    if agent.account != account:
+        raise HubError(f"the agent in the session of the router runs on {agent.account}, not on {account}")
     number = store.ask_router(account, now["session"])
-    more = [f"The user selected the repository {Path(project).name}."] if project else []
+    more = [f"The user selected the repository {selected}."] if selected else []
     more += [f"It comes with {images} image{'' if images == 1 else 's'}."] if images else []
     head = " ".join(
-        [f"[agent-hub] Input {number}. Find the place for this text of the user, as in AGENTS.md.", *more]
+        [
+            f"[agent-hub] Input {number}. Find the place for this text of the user by the rules in {rules}.",
+            *more,
+        ]
     )
-    if term.enter(now["session"], pane, f"{head}\n{text}", tries=5):
+    if why := term.enter(now["session"], pane, f"{head}\n{text}", tries=5):
         store.forget_route(number)
+        log.write("route.refused", why, session=now["session"])
         raise HubError("the terminal of the router has a draft or a dialog: look at it, then try again")
     return number
+
+
+def answered(accounts: config.Config, account: str) -> None:
+    """From now on there is a conversation to continue, if the agent runs in the folder of the router."""
+    place = folder(account, accounts.router.get(account, {}))
+    if place.is_dir() and Path.cwd().resolve() == place.resolve():
+        (place / ".answered").touch()

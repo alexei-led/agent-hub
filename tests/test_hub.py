@@ -33,7 +33,7 @@ from agent_hub import (
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.server import Hub, View, server, session_name
-from agent_hub.store import Agent, HubError, Store
+from agent_hub.store import Agent, HubError, Store, database
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
 LEAD = Agent("claude", "S1", "P1", "conv-1")
@@ -1037,6 +1037,9 @@ def speech(monkeypatch, accounts):
         (b"\0\0\0\x18ftypheic", "heic"),
         (M4A, "m4a"),
         (b"ID3\x04", "mp3"),
+        (b"ID3 tags are lost", ""),
+        (b"caffeine", ""),
+        (b"\0\0\0\x18ftypavif", "heic"),
         (b"\xff\xfb\x90\x00", "mp3"),
         (b"<svg onload=alert(1)>", ""),
         (b"%PDF-1.7", ""),
@@ -1073,15 +1076,23 @@ def test_an_image_and_a_voice_note_reach_the_agent(
     assert begun[0] == 200, begun[1]
     told = store.task(json.loads(begun[1])["task"])
     said = store.messages(told["id"])[0]["text"]
-    assert "Fix the export" in said and str(kept) in said and "spoke this text" in said and ".m4a" not in said
-    assert kept.exists()  # the agent opens it later
-    assert not (files.folder() / note["file"]).exists()
+    assert (
+        "Fix the export" in said
+        and str(kept) in said
+        and "voice note can be wrong" in said
+        and ".m4a" not in said
+    )
+    assert kept.exists() and files.find(note["file"]).exists()  # the agent opens the image later
     assert hub("POST", "/api/begin", {**order, "files": [GONE]})[0] == 409
 
 
 @pytest.mark.parametrize("name", ["../hub.db", "a.png", "%2e%2e/hub.db", "a" * 32 + ".html", GONE])
-def test_the_page_gets_only_attached_files(hub, name):
+def test_only_attached_files_leave_or_go(hub, store, name):
+    files.folder().mkdir()
+    (files.folder() / "a.png").write_bytes(PNG)
     assert hub("GET", f"/api/file?name={name}")[0] == 404
+    hub("POST", "/api/forget", {"file": name})
+    assert database().exists() and (files.folder() / "a.png").exists()
 
 
 @pytest.mark.parametrize(
@@ -1098,10 +1109,10 @@ def test_the_hub_refuses_a_wrong_file(hub, headers, status):
 
 
 def test_a_voice_note_that_nobody_can_read_stays(hub, speech):
-    speech("sh -c 'echo no model >&2; exit 3'")
+    speech(r"""sh -c 'printf "\377 no model" >&2; exit 3'""")
     code, reply = hub("POST", "/api/file", M4A, Content_Type="application/octet-stream")
     got = json.loads(reply)
-    assert (code, got["fault"]) == (200, "no model")
+    assert (code, got["fault"]) == (200, "\ufffd no model")
     assert files.find(got["file"]).exists()
 
 
@@ -1116,7 +1127,7 @@ def test_an_iphone_adds_a_draft(store, speech, monkeypatch, capsys):
 
 
 @pytest.fixture
-def routed(monkeypatch, accounts, agterm):
+def routed(monkeypatch, store, accounts, agterm):
     """A router for the personal account in session S20."""
     old = config.load()
     monkeypatch.setattr(config, "load", lambda: replace(old, router={"personal": {"command": "claude"}}))
@@ -1126,6 +1137,7 @@ def routed(monkeypatch, accounts, agterm):
         "foreground": ["claude"],
         "surfaces": [{"kind": "left", "paneID": "P20"}],
     }
+    store.register(Agent("claude", "S20", "P20", "conv-20", "personal"))
     typed = []
     monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or "")
     monkeypatch.setenv("AGTERM_SESSION_ID", "S20")
@@ -1137,7 +1149,7 @@ def test_the_router_proposes_a_place_one_time(hub, store, task, routed, monkeypa
     def answer(*args):
         return cli.run(cli.parser().parse_args(["route", *args]))
 
-    code, reply = hub("POST", "/api/route", {"text": "Also the CSV export", "files": []})
+    code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Also the CSV export"})
     number = json.loads(reply)["input"]
     assert code == 200
     assert routed[0][:2] == ("S20", "P20")
@@ -1168,18 +1180,30 @@ def test_the_router_proposes_a_place_one_time(hub, store, task, routed, monkeypa
 def test_the_hub_works_with_and_without_the_router(hub, agterm, routed, change, why, refused):
     agterm["S20"].update(change)
     assert json.loads(hub("GET", "/api/state")[1])["router"]["personal"]["why"] == why
-    code, reply = hub("POST", "/api/route", {"text": "Also the CSV export"})
+    code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Also the CSV export"})
     assert code == (409 if refused else 200)
     assert not refused or refused in json.loads(reply)["error"]
 
 
-def test_two_routers_and_the_work_of_a_client(hub, accounts, agterm, routed, tmp_path):
-    folder = str(tmp_path / "local/app")
-    code, reply = hub("POST", "/api/route", {"text": "Secret plan", "project": folder})
-    assert (code, routed) == (409, []) and "must not read" in json.loads(reply)["error"]
+def test_a_text_of_a_private_account_stays_there(hub, store, task, accounts, agterm, routed, tmp_path):
+    mine, theirs = str(tmp_path / "code/app"), str(tmp_path / "local/app")
+    draft = store.add_draft("Secret plan", space="work", author="claude")
+    for place in ({"project": theirs}, {"project": mine, "also": [theirs]}, {"draft": draft}):
+        text = {"text": "Secret plan", **place}
+        code, reply = hub("POST", "/api/route", {**text, "account": "personal"})
+        assert (code, routed) == (409, []) and "must not read" in json.loads(reply)["error"]
+        code, reply = hub("POST", "/api/add", {**text, "task": task})
+        assert code == 409 and "this text is work" in json.loads(reply)["error"]
+    assert not store.messages(task) and len(store.drafts()) == 1
+    store.register(Agent("claude", "S20", "P20", "conv-21", "work"))  # a different agent in the same session
+    code, reply = hub("POST", "/api/route", {"text": "My plan", "account": "personal"})
+    assert (code, routed) == (409, []) and "runs on work" in json.loads(reply)["error"]
+
+
+def test_two_sessions_cannot_both_be_the_router(hub, agterm, routed):
     agterm["S21"] = {**agterm["S20"], "id": "S21"}
     assert json.loads(hub("GET", "/api/state")[1])["router"]["personal"]["why"] == "two"
-    assert hub("POST", "/api/route", {"text": "Export"})[0] == 409
+    assert hub("POST", "/api/route", {"account": "personal", "text": "Export"})[0] == 409
 
 
 def test_the_router_folder_belongs_to_the_user(tmp_path):
@@ -1191,15 +1215,35 @@ def test_the_router_folder_belongs_to_the_user(tmp_path):
     assert (place / "AGENTS.md").read_text() == "mine"
 
 
-def test_a_text_joins_a_task_but_does_not_answer_its_question(hub, store, task, agterm):
+def test_a_text_joins_a_task_one_time(hub, store, task, agterm):
     question = ask(store, task)
-    refused = hub("POST", "/api/add", {"task": task, "text": "Also the CSV"})
-    assert refused[0] == 409 and store.task(task)["question"] == question
+    draft = store.add_draft("Also the CSV")
+    text = {"task": task, "text": "Also the CSV", "draft": draft}
+    assert hub("POST", "/api/add", text)[0] == 409 and store.task(task)["question"] == question
     store.answer(task, question, "Yes")
-    draft = store.add_draft("Also the CSV", files=[])
-    assert hub("POST", "/api/add", {"task": task, "text": "Also the CSV", "draft": draft})[0] == 200
-    assert "Also the CSV" in store.messages(task)[-1]["text"]
-    assert not store.drafts()
+    store.register(replace(LEAD, conversation="conv-2"))  # after /clear
+    code, reply = hub("POST", "/api/add", text)
+    assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
+    store.register(LEAD)
+    assert hub("POST", "/api/add", text)[0] == 200
+    before = len(store.messages(task))
+    assert hub("POST", "/api/add", text)[0] == 409  # from a second page
+    assert len(store.messages(task)) == before and "Also the CSV" in store.messages(task)[-1]["text"]
+
+
+def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task):
+    old, new, extra = (files.keep(PNG) for _ in range(3))
+    draft = store.add_draft("Fix", files=[old])
+    save = {"draft": draft, "text": "Fix it", "seen": [old]}
+    assert hub("POST", "/api/draft", {**save, "files": [old, new]})[0] == 200
+    assert hub("POST", "/api/draft", {**save, "files": []})[0] == 200  # another page, opened before
+    assert json.loads(store.draft(draft)["files"]) == [new]
+    assert not (files.folder() / old).exists() and files.find(new)
+    store.edit_draft(draft, "Fix it", [new, extra], [new])
+    assert hub("POST", "/api/add", {"task": task, "text": "Fix it", "files": [new], "draft": draft})[0] == 200
+    assert json.loads(store.draft(draft)["files"]) == [extra]
+    store.drop_draft(draft)
+    assert store.add_draft("Next") != draft  # an old page must not find a new draft under this number
 
 
 def test_a_shortcut_key_can_only_add(monkeypatch, tmp_path):

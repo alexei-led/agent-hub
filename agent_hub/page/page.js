@@ -454,7 +454,8 @@ function draftRow(d) {
       {
         type: "button",
         class: "row",
-        onclick: () => compose({ hub: d.id, text: d.text, project: d.project, files: d.files }),
+        onclick: () =>
+          compose({ hub: d.id, text: d.text, project: d.project, space: d.space, files: d.files }),
       },
       el("strong", null, text),
       el("small", { class: "dim" }, ago(d.at)),
@@ -1844,6 +1845,7 @@ let setup = null,
   words = "", // in the search field of a picker
   attached = JSON.parse(saved("files") || "[]"), // the files of the text in the window
   receiving = 0, // files on their way to the hub
+  leaving = null, // the draft that goes to an agent now
   routing = null, // the last text that the router got
   starting = false;
 const named = (name) => setup.projects.find((p) => p.name === name);
@@ -1869,7 +1871,7 @@ function guess() {
     used = [project, ...also].filter(Boolean),
     unknown = used.find((name) => !named(name)),
     // A private repository takes only agents of its account.
-    only = used.map(named).find((p) => p && setup.private.includes(p.space))?.space,
+    only = [...used.map((name) => named(name)?.space), report?.space].find((s) => setup.private.includes(s)),
     home = only || named(project)?.space,
     account = (l) => l.split(" ")[1],
     allowed = setup.launch.filter((l) => !only || account(l) === only),
@@ -2094,6 +2096,7 @@ function fill() {
           ? ` It leads a team. The workers are ${agentName(g.workers)}.`
           : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
+  $("text").readOnly = locked();
   $("start").disabled = starting || receiving > 0 || !!g.fault;
   drawFiles();
   drawAdvice(g);
@@ -2104,8 +2107,11 @@ const sound = (name) => /\.(m4a|wav|mp3|caf|aiff)$/.test(name);
 function setFiles(names) {
   attached = names;
   if (!report) saved("files", JSON.stringify(names));
+  markDraft();
   fill();
 }
+// The text of a draft is on its way to an agent, and the draft goes with it.
+const locked = () => starting && !!report && report === leaving;
 function drawFiles() {
   $("files").hidden = !!report && !report.hub;
   const drawn = `${attached} ${receiving}`;
@@ -2119,6 +2125,7 @@ function drawFiles() {
         class: "link",
         "aria-label": sound(name) ? "Remove the voice note" : "Remove the image",
         onclick: () => {
+          if (locked()) return;
           setFiles(attached.filter((other) => other !== name));
           // The hub still has the draft with this file until the window closes.
           if (!report?.files?.includes(name)) post("forget", { file: name });
@@ -2150,6 +2157,7 @@ async function play(place, name) {
 }
 // Each way to add a file. A sound also gives its words.
 async function attach(send) {
+  if (locked()) return;
   const into = report;
   receiving++;
   fill();
@@ -2210,14 +2218,16 @@ function drawAdvice(g = setup && guess()) {
   const account = g && !(report && !report.hub) && routerOf(g);
   $("advice").hidden = !account;
   if (!account) return;
-  const { session, why } = state.router[account],
-    text = g.text.trim(),
+  const text = g.text.trim(),
     mine = routing?.text === text && routing.into === report ? routing : null,
-    answer = mine?.id && state.routes.find((r) => r.id === mine.id),
+    fresh = mine?.id && state.routes.find((r) => r.id === mine.id);
+  if (fresh) mine.answer = fresh; // the hub shows an answer for some minutes only
+  const { session, why } = state.router[account],
+    answer = mine?.answer,
     place = answer?.project && setup.projects.find((one) => one.path === answer.project)?.name,
     late = mine && !answer && now() - mine.at > 60,
     say = (words) => el("span", { class: "say" }, words),
-    again = (name) => button("plain", () => askRouter(g), name),
+    again = (name) => button("plain", askRouter, name),
     show = button("link", () => post("select", { session }), "Show the router");
   const parts =
     why === "off"
@@ -2251,21 +2261,30 @@ function drawAdvice(g = setup && guess()) {
   const drawn = JSON.stringify([account, session, why, !!text, mine, answer, late, g.project]);
   if ($("advice").dataset.drawn === drawn) return; // the focus stays on its button
   $("advice").dataset.drawn = drawn;
-  $("advice").replaceChildren(...parts);
+  $("advice").replaceChildren(...parts.filter(Boolean));
 }
+// The hub examines whose work the text is.
+const places = (g) => ({
+  project: named(g.project)?.path || "",
+  also: g.also.map((name) => named(name)?.path).filter(Boolean),
+});
 function select(project) {
   over.project = project;
   fill();
 }
-async function askRouter(g) {
+async function askRouter() {
+  const g = guess();
   // The answer to the question of the router is in the changed text, so the same text can go again.
   const input = { text: g.text.trim(), at: now(), into: report };
   routing = input;
   drawAdvice();
   const got = await post("route", {
     text: g.text,
-    project: named(over.project)?.path || "",
+    account: routerOf(g),
+    ...places(g),
+    selected: over.project,
     files: attached,
+    draft: report?.hub,
   });
   if (routing !== input) return;
   routing = got ? { ...input, id: got.input } : null;
@@ -2280,8 +2299,16 @@ async function addTo(task) {
     text = $("text").value,
     files = attached;
   starting = true;
+  leaving = found;
   fill();
-  const added = await post("add", { task, text, files, draft: found?.hub });
+  const added = await post("add", {
+    task,
+    text,
+    files,
+    ...places(guess()),
+    draft: found?.hub,
+    seen: found?.files,
+  });
   starting = false;
   if (!added) return fill();
   handedOver(found, text, files);
@@ -2294,15 +2321,18 @@ function handedOver(found, text, files) {
     found.begun = true;
     delete drafts[found.draft];
     saved("drafts", JSON.stringify(drafts));
-  } else if (saved("new") === text) {
-    const rest = attached.filter((name) => !files.includes(name));
-    saved("new", "");
+  } else {
+    const same = saved("new") === text,
+      rest = (report ? report.kept.attached : attached).filter((name) => !files.includes(name));
+    if (same) saved("new", "");
     saved("files", JSON.stringify(rest));
-    if (report) report.kept = { over: {}, attached: rest };
+    if (report) report.kept = { over: same ? {} : report.kept.over, attached: rest };
     else {
-      $("text").value = "";
-      over = {};
       attached = rest;
+      if (same) {
+        $("text").value = "";
+        over = {};
+      }
     }
   }
   markDraft();
@@ -2327,6 +2357,7 @@ const full = matchMedia("(max-width: 820px), (pointer: coarse) and (max-height: 
 full.onchange = () => $("send")[full.matches ? "before" : "after"]($("similar"));
 full.onchange();
 function drawSimilar(tasks) {
+  const only = setup && guess().only;
   $("similar").replaceChildren(
     ...(tasks.length ? [el("h3", null, "Similar tasks")] : []),
     ...tasks
@@ -2343,6 +2374,7 @@ function drawSimilar(tasks) {
           ),
           // An open question needs its own answer.
           x.needs !== "question" &&
+            (!only || x.account === only) &&
             el(
               "button",
               {
@@ -2373,7 +2405,8 @@ visualViewport.onresize = visualViewport.onscroll = () => {
   $("new").style.setProperty("--top", `${offsetTop}px`);
   $("new").classList.toggle("low", height < 300);
 };
-const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim());
+const markDraft = () =>
+  $("add").classList.toggle("draft", !!saved("new").trim() || (saved("files") || "[]") !== "[]");
 async function compose(found) {
   if ($("new").open) return;
   if (found) {
@@ -2430,7 +2463,7 @@ $("new").onclose = () => {
       now = $("text").value;
     // An empty field does not delete the draft: "Delete" in the list does.
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`))
-      post("draft", { draft: hub, text: now, files: attached });
+      post("draft", { draft: hub, text: now, files: attached, seen: files });
     ({ over, attached } = report.kept);
     report = null;
     $("text").value = saved("new");
@@ -2446,6 +2479,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
   let closed = false;
   $("new").addEventListener("close", () => (closed = true), { once: true });
   starting = true;
+  leaving = found;
   fill();
   const begun = await post("begin", {
     text: g.text,
@@ -2459,6 +2493,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
     goal: found?.goal,
     draft: found?.hub,
     files,
+    seen: found?.files,
   });
   starting = false;
   if (!begun) return fill();

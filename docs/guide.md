@@ -128,7 +128,7 @@ To add an image or a sound to a new task, do one of these:
 - Send it [from the iPhone](#voice-notes-and-images-from-an-iphone).
 - Type `agent-hub new 'Fix this page' --file screen.png`.
 
-The hub knows PNG, JPEG, GIF, WebP and HEIC images, and M4A, WAV, MP3, CAF and AIFF sounds, up to 25 MB. It changes HEIC to JPEG. The files are in `~/.local/state/agent-hub/files`, and only your user can read them. The hub deletes a sound when its task starts, and each file after 90 days.
+The hub knows PNG, JPEG, GIF, WebP and HEIC images, and M4A, WAV, MP3, CAF and AIFF sounds, up to 25 MB. It changes HEIC to JPEG. The files are in `~/.local/state/agent-hub/files`, and only your user can read them. A file that is older than 90 days goes when you add a new one.
 
 Claude Code can open the images because `agent-hub install` permits it to read this folder, and only this one.
 
@@ -352,9 +352,9 @@ The router only proposes. Nothing goes to an agent until you push a button, and 
 The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
 
 - **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. Correct the router with words, and it writes down what it learned. The key `folder` in `config.json` selects a different folder.
-- **Its agent** can be Claude Code or Pi. To use a session that already runs, type `agent-hub router here` in it. The memory stays, because it is in the folder.
+- **Its agent** can be Claude Code or Pi. To use a session that already runs, tell its agent to run `agent-hub router here`. The agent must be on the same account. It then reads the rules and the memory in this folder.
 - **Its session** is known by a mark, the context `agent-hub router: ACCOUNT`, which agterm keeps. The name and the position of the session are not important.
-- **A private account** needs its own router. The router of a different account does not get the text if you selected a repository of the private account.
+- **A private account** needs its own router. The router and the tasks of a different account do not get a text for a repository of the private account, and no draft that an agent of the private account wrote.
 
 ## Something is wrong
 

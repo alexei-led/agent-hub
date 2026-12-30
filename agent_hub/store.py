@@ -68,7 +68,7 @@ create table if not exists place(
   task integer not null references task(id), checkout text not null, folder text not null, branch text not null,
   primary key(task, folder, branch));
 create table if not exists draft(
-  id integer primary key, at real not null, text text not null, project text not null, space text not null,
+  id integer primary key autoincrement, at real not null, text text not null, project text not null, space text not null,
   author text not null, files text not null default '[]');
 create table if not exists route(
   id integer primary key, at real not null, account text not null, session text not null,
@@ -319,29 +319,39 @@ class Store:
             )
             return int(cursor.lastrowid or 0)
 
-    def edit_draft(self, number: int, text: str, files: Sequence[str]) -> list[str]:
-        """Returns the files that the draft does not have any more."""
+    def draft(self, number: int) -> sqlite3.Row:
+        row = self.db.execute("select * from draft where id=?", (number,)).fetchone()
+        if not row:
+            raise HubError("this draft is gone")
+        return row
+
+    def edit_draft(self, number: int, text: str, files: Sequence[str], seen: Sequence[str]) -> list[str]:
+        """Returns the files that the user removed. seen: another page can add a file that this one does not know."""
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
-            old = self._draft_files(number)
+            old = json.loads(self.draft(number)["files"])
+            kept = [*files, *(name for name in old if name not in seen and name not in files)]
             self.db.execute(
-                "update draft set text=?, files=? where id=?", (text.strip(), json.dumps(list(files)), number)
+                "update draft set text=?, files=? where id=?", (text.strip(), json.dumps(kept), number)
             )
-            return [name for name in old if name not in files]
+            return [name for name in old if name not in kept]
 
     def drop_draft(self, number: int) -> list[str]:
         """Returns its files: a task can still use them."""
         with self.write():
-            old = self._draft_files(number)
+            row = self.draft(number)
             self.db.execute("delete from draft where id=?", (number,))
-            return old
+            return json.loads(row["files"])
 
-    def _draft_files(self, number: int) -> list[str]:
-        row = self.db.execute("select files from draft where id=?", (number,)).fetchone()
-        if not row:
-            raise HubError("this draft is gone")
-        return json.loads(row["files"])
+    def use_draft(self, number: int, seen: Sequence[str]) -> None:
+        """A task has its text now. A file that came to the draft after that stays in it."""
+        with self.write():
+            row = self.db.execute("select files from draft where id=?", (number,)).fetchone()
+            if new := [name for name in json.loads(row["files"] if row else "[]") if name not in seen]:
+                self.db.execute("update draft set text='', files=? where id=?", (json.dumps(new), number))
+            else:
+                self.db.execute("delete from draft where id=?", (number,))
 
     # The router
 
@@ -357,8 +367,8 @@ class Store:
         with self.write():
             self.db.execute("delete from route where id=?", (number,))
 
-    def routed(self, number: int, session: str, task: int | None, project: str, question: str) -> None:
-        """The answer of the router. Only the session that got the input can give it, one time."""
+    def routed(self, number: int, session: str, task: int | None, project: str, question: str) -> str:
+        """The answer of the router. Only the session that got the input can give it, one time. Returns the account."""
         with self.write():
             found = self.db.execute(
                 "update route set task=?, project=?, question=?, answered=?"
@@ -368,6 +378,7 @@ class Store:
             if not found.rowcount:
                 raise HubError(f"input {number} is not open for this session")
             self._note("route.answered", why="task" if task else "ask" if question else "new")
+            return self.db.execute("select account from route where id=?", (number,)).fetchone()["account"]
 
     def routes(self) -> list[sqlite3.Row]:
         """The answers that the page can still show."""

@@ -168,8 +168,13 @@ def load() -> Config:
         ):
             raise ValueError("accounts holds objects and launch holds commands")
         router, voice = raw.get("router", {}), raw.get("voice", {})
-        if not all(isinstance(one, dict) and isinstance(one.get("command"), str) for one in router.values()):
-            raise ValueError("router holds an object with a command for each account")
+        if not all(
+            isinstance(one, dict)
+            and "command" in one
+            and all(isinstance(one.get(key, ""), str) for key in ("command", "continue", "folder"))
+            for one in router.values()
+        ):
+            raise ValueError("router holds texts for each account: command, continue and folder")
         if not isinstance(voice.get("command", ""), str) or not all(
             isinstance(term, str) for term in voice.get("terms", [])
         ):

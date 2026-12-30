@@ -231,26 +231,26 @@ def route(store: Store, args: argparse.Namespace) -> int:
     """The answer of the router. The session is the proof: the hub typed the input there."""
     if args.task:
         one(args.task, store)
+    elif not args.new and not args.ask.strip():
+        raise HubError("the question is empty")
     known = {path.name: str(path) for path in config.load().folders_with_code()} if args.project else {}
     if args.project and args.project not in known:
         raise HubError(f"{args.project} is not in the project folders of config.json")
     session = os.environ.get("AGTERM_SESSION_ID", "")
-    store.routed(args.input, session, args.task, known.get(args.project, ""), args.ask)
-    for account, settings in config.load().router.items():
-        place = router.folder(account, settings)
-        if router.marked(term.sessions()).get(account) == [session] and place.is_dir():
-            (place / ".answered").touch()
+    account = store.routed(args.input, session, args.task, known.get(args.project, ""), args.ask)
+    router.answered(config.load(), account)
     print("the user sees your choice; stop now")
     return 0
 
 
-def route_way(args: argparse.Namespace) -> int:
+def route_way(store: Store, args: argparse.Namespace) -> int:
     accounts = config.load()
-    account = args.account or next(iter(accounts.router), "")
     if args.action == "here":
-        router.here(accounts, account)
-        print(f"this session is the router of {account}")
+        agent = caller(store)
+        rules = router.here(accounts, agent, args.account or agent.account)
+        print(f"this session is the router of {agent.account}. Its rules and memory: {rules}. Read them now.")
         return 0
+    account = args.account or next(iter(accounts.router), "")
     session = router.start(accounts, account)
     term.ctl("session", "select", "--target", session)
     print(f"the router of {account} is in {router.folder(account, router.settings(accounts, account))}")
@@ -368,8 +368,6 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(voice.text(args.sound))
         return 0
-    if args.command == "router":
-        return route_way(args)
     store = Store()
     if args.command == "claude-hook":
         return hooks.claude(store)
@@ -407,6 +405,8 @@ def run(args: argparse.Namespace) -> int:
         return new(store, sys.stdin.read() if args.text == "-" else args.text, args.file)
     if args.command == "add":
         return add(store)
+    if args.command == "router":
+        return route_way(store, args)
     if args.command == "route":
         return route(store, args)
     agent = caller(store)

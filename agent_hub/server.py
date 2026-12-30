@@ -595,6 +595,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     owners = {path: accounts.owner(path, []) for path in folders}
     command = launch_command(accounts, body["launch"], owners)
     kind, account, *router = body["launch"].split(" ", 2)
+    if other := reserved(store, accounts, body) - {account}:
+        raise HubError(f"this text is {min(other)}: start an agent of that account")
     told = files.told(body.get("files") or [])  # before a session opens: a file can be gone
     team = TEAM if body.get("team") else ""
     if team and (workers := body.get("workers")):
@@ -618,11 +620,22 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     return task
 
 
+def reserved(store: Store, accounts: config.Config, body: dict[str, Any]) -> set[str]:
+    """The private accounts whose work is in a text: by its repositories, and by the agent that wrote the draft."""
+    paths = [str(path) for path in (body.get("project"), *(body.get("also") or [])) if path]
+    spaces = {accounts.owner(path, []) for path in paths}
+    if body.get("draft"):
+        spaces.add(store.draft(int(body["draft"]))["space"])
+    return set(filter(accounts.private, spaces))
+
+
 def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
     """The text goes to a task that exists. A closed session starts again, and its agent then reads the text there."""
     task, text = store.task(int(body["task"])), str(body["text"]).strip()
     if not text:
         raise HubError("say what to do")
+    if other := reserved(store, config.load(), body) - {task["account"]}:
+        raise HubError(f"this text is {min(other)}, and the agent of the task runs on {task['account']}")
     if task["question"]:
         raise HubError("this task asks you something: open it and answer first")
     text = "\n\n".join(filter(None, [text, files.told(body.get("files") or [])]))
@@ -630,6 +643,9 @@ def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
         mine = store.current(task["conversation"]) if task["conversation"] else None
         if mine and mine["id"] != task["id"]:
             raise HubError(f"the agent of this task works on task {mine['id']} now: add the text there")
+        lives = store.agent_in(task["pane"])
+        if task["conversation"] and not (lives and lives.conversation == task["conversation"]):
+            raise HubError("the agent of this task cannot take messages: look at its terminal")
     else:
         proceed(store, task, reread)
     store.answer(task["id"], None, text)
@@ -637,10 +653,11 @@ def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
 
 
 def used(store: Store, body: dict[str, Any]) -> None:
-    """An agent has the text and the images now. Nobody needs the sounds and what the user removed."""
-    names = body.get("files") or []
-    old = store.drop_draft(int(body["draft"])) if body.get("draft") else []
-    files.drop([name for name in {*names, *old} if files.sound(name) or name not in names])
+    """An agent has the text and the files now. What the user removed from the draft goes."""
+    names, seen = body.get("files") or [], body.get("seen") or []
+    if body.get("draft"):
+        store.use_draft(int(body["draft"]), [*names, *seen])
+    files.drop([name for name in seen if name not in names])
 
 
 def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
@@ -754,15 +771,19 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         if body.get("delete"):
             files.drop(store.drop_draft(int(body["draft"])))
         else:
-            files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), body.get("files") or []))
+            names, seen = body.get("files") or [], body.get("seen") or []
+            files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
     elif name == "forget":
         files.drop([str(body["file"])])
     elif name == "paste":
         return {"file": files.paste()}
     elif name == "route":
+        accounts, account = config.load(), str(body["account"])
+        if other := reserved(store, accounts, body) - {account}:
+            raise HubError(f"the router of {account} must not read the work of {min(other)}")
         images = sum(not files.sound(file) for file in body.get("files") or [])
-        text = str(body["text"]).strip()
-        return {"input": router.ask(store, config.load(), text, str(body.get("project") or ""), images)}
+        text, selected = str(body["text"]).strip(), str(body.get("selected") or "")
+        return {"input": router.ask(store, accounts, account, text, selected, images)}
     elif name == "router":
         return {"session": router.start(config.load(), str(body["account"]))}
     elif name == "track":
