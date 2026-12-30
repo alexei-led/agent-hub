@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A message from another Claude session does not close an open question any more. Before, the page showed "Answered in the terminal", although you did not answer.
+
 ## 0.7.2 (2026-12-30)
 
 - A task from the page goes only to an agent of the account that you selected. Before, the first agent in the new session took it, also on a different account. If `config.json` starts the wrong account, the page now says so.

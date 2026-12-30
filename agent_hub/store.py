@@ -542,9 +542,10 @@ class Store:
     # The agent's turns
 
     def prompted(self, conversation: str, source: str = "user") -> None:
-        """The user typed in the terminal, so an open question got its answer there.
+        """A turn starts. If the user typed in the terminal, an open question got its answer there.
 
-        source is hub when the hub typed this. An answer closed its question before, thus an open one is newer.
+        Other sources leave it open: a message from another session is not from the user. An answer that the
+        hub types closed its question before, thus an open one is newer.
         """
         with self.write():
             task = self.current(conversation)
@@ -552,7 +553,7 @@ class Store:
                 return
             self._note("turn.started", task=task["id"], why=source)
             self._set(task["id"], busy=1, nudged=0)
-            if task["question"] and source not in ("hub", "autopilot"):
+            if task["question"] and source == "user":
                 self._note("answer.given", task=task["id"], q=task["question"], why="terminal")
                 self._set(task["id"], state="working", question=None)
                 self._say(task["id"], "hub", "note", "Answered in the terminal")

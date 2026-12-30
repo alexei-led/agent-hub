@@ -104,8 +104,13 @@ def hook_env(monkeypatch):
 
 @pytest.mark.parametrize(
     "then, accepted",
-    [("asks again", False), ("yes, merge", False), ("<task-notification> CI is green", True)],
-    ids=["new-question", "typed", "notification"],
+    [
+        ("asks again", False),
+        ("yes, merge", False),
+        ("<task-notification> CI is green", True),
+        ('<cross-session-message from="uds:/tmp/1.sock">\nPart 1 is done', True),
+    ],
+    ids=["new-question", "typed", "notification", "other-session"],
 )
 def test_an_answer_counts_only_for_the_open_question_the_user_saw(store, task, monkeypatch, then, accepted):
     seen = ask(store, task)

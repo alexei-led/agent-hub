@@ -23,6 +23,7 @@ SOURCES = (
     ("[SYSTEM NOTIFICATION", "notice"),
     ("<cross-session-message", "peer"),
     ("<agent-message", "peer"),
+    ("[Cross-session idle notice]", "peer"),
 )
 
 
