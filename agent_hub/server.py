@@ -661,8 +661,7 @@ def used(store: Store, body: dict[str, Any]) -> None:
     """An agent has the text and the files now. What the user removed from the draft goes."""
     names, seen = body.get("files") or [], body.get("seen") or []
     if body.get("draft"):
-        store.use_draft(int(body["draft"]), [*names, *seen])
-    files.drop([name for name in seen if name not in names])
+        files.drop(store.use_draft(int(body["draft"]), names, seen))
 
 
 def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
@@ -1010,10 +1009,14 @@ def server(store: Store, port: int = PORT) -> Hub:
             size = int(self.headers.get("Content-Length") or 0)
             if self.path == "/api/file":
                 return self._receive(size)
-            body = self.rfile.read(min(size, 1 << 20))
             # A form on another site cannot send this content type without asking first.
             if not self._local() or self.headers.get("Content-Type") != "application/json":
+                self.close_connection = True  # what is not read here would count as the next request
                 return self._json(403, {"error": "not from the hub page"})
+            if size > 1 << 20:
+                self.close_connection = True
+                return self._json(413, {"error": "the text is longer than 1 MB"})
+            body = self.rfile.read(size)
             name = self.path.removeprefix("/api/")
             started, asked = time.time(), {}
             try:

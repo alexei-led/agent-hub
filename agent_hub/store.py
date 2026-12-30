@@ -345,14 +345,19 @@ class Store:
             self.db.execute("delete from draft where id=?", (number,))
             return json.loads(row["files"])
 
-    def use_draft(self, number: int, seen: Sequence[str]) -> None:
-        """A task has its text now. A file that came to the draft after that stays in it."""
+    def use_draft(self, number: int, files: Sequence[str], seen: Sequence[str]) -> list[str]:
+        """A task has its text and these files now. A file that the page did not know stays in the draft.
+
+        Returns the files that the user removed.
+        """
         with self.write():
             row = self.db.execute("select files from draft where id=?", (number,)).fetchone()
-            if new := [name for name in json.loads(row["files"] if row else "[]") if name not in seen]:
+            old = json.loads(row["files"]) if row else []
+            if new := [name for name in old if name not in seen and name not in files]:
                 self.db.execute("update draft set text='', files=? where id=?", (json.dumps(new), number))
             else:
                 self.db.execute("delete from draft where id=?", (number,))
+            return [name for name in old if name in seen and name not in files]
 
     # The router
 

@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode
@@ -1322,6 +1323,34 @@ def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
     if "Host" in headers:  # a name that points here must not read the tasks either
         assert hub("GET", "/api/state", **headers)[0] == 403
     assert hub("POST", "/api/answer", body)[0] == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example", "Content-Type": "text/plain"},
+        {"Origin": "http://127.0.0.1", "Content-Type": "application/json"},
+    ],
+    ids=["other-site", "page"],
+)
+def test_the_rest_of_a_large_request_is_not_a_new_request(running, store, task, headers):
+    host = f"127.0.0.1:{running.server_port}"
+    body = json.dumps({"task": task, "text": "Merge it"})
+    hidden = (
+        f"POST /api/answer HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n{body}"
+    ).encode()
+    large = b"x" * (1 << 20) + hidden
+    head = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+    with socket.create_connection(("127.0.0.1", running.server_port), timeout=5) as link:
+        link.sendall(
+            f"POST /api/answer HTTP/1.1\r\nHost: {host}\r\n{head}Content-Length: {len(large)}\r\n\r\n".encode()
+        )
+        with suppress(OSError):  # the server can close before it reads all
+            link.sendall(large)
+            while link.recv(65536):
+                pass
+    assert not store.messages(task)
 
 
 def test_the_page_answers_through_a_forwarded_port(hub, store, task):
