@@ -5,6 +5,7 @@
 - Agents of different tasks can write to each other (`agent-hub tell 12 'text'`) and wait for each other (`agent-hub wait --task 12`). The waiting agent wakes when the other task ends or writes. You see the messages in "History". They never count as your answer.
 - An agent that starts a task sees the other open tasks in the same repository. `agent-hub peers` also shows their branches.
 - A message from another Claude session no longer closes a question to you. Before, the hub took it for your answer in the terminal.
+- A scheduled prompt (`/loop` or cron) and a message from a plugin, such as pi-crew, no longer close a question to you either.
 
 ## 0.7.2 (2026-12-30)
 
