@@ -44,7 +44,7 @@ QUIET = {"session.selected", "pane.focused", "progress", "message", "notify", "o
 STREAMS, PING = 8, 3
 # Actions that drive agterm. Only one runs at a time, so that two clicks do not start two sessions.
 TERMINAL = ("begin", "add", "track", "say", "continue", "close", "shut", "route", "router")
-HOLD, START = 4, 25
+HOLD, TAKE_BACK, START = 4, 10, 25
 TRACK = (
     f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
     "open here, run agent-hub start with a goal and refs, then agent-hub plan. Put a question that is open for the "
@@ -122,6 +122,7 @@ class View:
             self.follow_news,
             self.follow_pulls,
             self.follow_git,
+            self.follow_outbox,
         ):
             threading.Thread(target=work, daemon=True).start()
 
@@ -172,10 +173,20 @@ class View:
                     or (term.agent(node) and not node.get("parent"))
                 )
             ]
+            outbox = [{**dict(row), **json.loads(row["body"]), "body": ""} for row in self.store.outbox()]
+            going = {one["draft"] for one in outbox if not one["ended"]}
             return {
                 "now": tasks,
-                "drafts": [{**dict(row), "files": json.loads(row["files"])} for row in self.store.drafts()],
-                "routes": [dict(row) for row in self.store.routes()],
+                "drafts": [
+                    {**dict(row), "files": json.loads(row["files"])}
+                    for row in self.store.drafts()
+                    if row["id"] not in going
+                ],
+                "inputs": [
+                    {**dict(row), "parts": json.loads(row["parts"]), "rest": json.loads(row["rest"])}
+                    for row in self.store.inputs()
+                ],
+                "outbox": outbox,
                 "router": router.state(accounts, sessions),
                 "sessions": others,
                 "trouble": trouble,
@@ -226,6 +237,21 @@ class View:
                 if state != "MERGED" and time.time() - asked > PULL_AGE:
                     self.pulls[link] = (time.time(), pull_state(link))
             time.sleep(20)
+
+    def follow_outbox(self) -> None:
+        with closing(Store(self.store.path)) as own:
+            while True:
+                sent = False
+                try:
+                    with self.acting:  # an update of the hub waits for the end of this
+                        sent = post_out(own, self.read_tree)
+                except (HubError, sqlite3.Error) as error:  # config.json has an error: the text waits
+                    log.failed("server.error", error, call="send")
+                    time.sleep(10)
+                if sent:
+                    self.read_tree()
+                    self.stale = True
+                time.sleep(0.5)
 
     def _merged(self, row: sqlite3.Row) -> list[str]:
         """The pull requests of a task, if all of them are merged."""
@@ -599,8 +625,10 @@ def closes_on_fault(session: str) -> Iterator[None]:
         raise
 
 
-def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
-    """A new task: its text waits in the hub for the agent that starts in the new session."""
+def ordered(
+    store: Store, body: dict[str, Any]
+) -> tuple[config.Config, list[str], dict[str, str], str, set[str]]:
+    """A new task that can start: its folders, their owners, the command of its agent, whose work the text is."""
     accounts, text, folder = config.load(), str(body["text"]).strip(), str(body["project"])
     if not text:
         raise HubError("say what to do")
@@ -611,11 +639,19 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
             raise HubError(f"{path} is not in the project folders of config.json")
     owners = {path: accounts.owner(path, []) for path in folders}
     command = launch_command(accounts, body["launch"], owners)
-    kind, account, *router = body["launch"].split(" ", 2)
+    account = body["launch"].split(" ", 2)[1]
     theirs = reserved(store, accounts, body)
     helpers = str(body.get("workers") or "").split(" ")[1:2] if body.get("team") else []
     if any(theirs - {name} for name in (account, *helpers)):
         raise HubError(f"this text is {min(theirs)}: start only agents of that account")
+    return accounts, folders, owners, command, theirs
+
+
+def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
+    """A new task: its text waits in the hub for the agent that starts in the new session."""
+    accounts, folders, owners, command, theirs = ordered(store, body)
+    text, folder = str(body["text"]).strip(), folders[0]
+    kind, account, *router = body["launch"].split(" ", 2)
     told = files.told(body.get("files") or [])  # before a session opens: a file can be gone
     team = TEAM if body.get("team") else ""
     if team and (workers := body.get("workers")):
@@ -646,22 +682,34 @@ def reserved(store: Store, accounts: config.Config, body: dict[str, Any]) -> set
     spaces = {accounts.owner(path, []) for path in paths}
     if body.get("draft"):
         spaces.add(store.draft(int(body["draft"]))["space"])
+    if body.get("space"):
+        spaces.add(str(body["space"]))
     return set(filter(accounts.private, spaces))
+
+
+def mine(task: sqlite3.Row, theirs: set[str]) -> None:
+    """A private text goes only to a task of its account. The space says who can read the task."""
+    if theirs - {task["account"]} or theirs - {task["space"]}:
+        raise HubError(
+            f"this text is {min(theirs)}, and the task is not: agents of other accounts can read it"
+        )
+
+
+def addressed(store: Store, body: dict[str, Any]) -> sqlite3.Row:
+    """A task that can get the text."""
+    task, text = store.task(int(body["task"])), str(body["text"]).strip()
+    if not text:
+        raise HubError("say what to do")
+    mine(task, reserved(store, config.load(), body))
+    if task["question"]:
+        raise HubError("this task asks you something: open it and answer first")
+    return task
 
 
 def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
     """The text goes to a task that exists. A closed session starts again, and its agent then reads the text there."""
-    task, text = store.task(int(body["task"])), str(body["text"]).strip()
-    if not text:
-        raise HubError("say what to do")
-    theirs = reserved(store, config.load(), body)
-    if theirs - {task["account"]} or theirs - {task["space"]}:  # the space says who can read the task
-        raise HubError(
-            f"this text is {min(theirs)}, and the task is not: agents of other accounts can read it"
-        )
-    if task["question"]:
-        raise HubError("this task asks you something: open it and answer first")
-    text = "\n\n".join(filter(None, [text, files.told(body.get("files") or [])]))
+    task = addressed(store, body)
+    text = "\n\n".join(filter(None, [str(body["text"]).strip(), files.told(body.get("files") or [])]))
     if node := term.sessions().get(task["session"]):
         mine = store.current(task["conversation"]) if task["conversation"] else None
         if mine and mine["id"] != task["id"]:
@@ -681,6 +729,94 @@ def used(store: Store, body: dict[str, Any]) -> None:
     names, seen = body.get("files") or [], body.get("seen") or []
     if body.get("draft"):
         files.drop(store.use_draft(int(body["draft"]), names, seen))
+
+
+def confirm(store: Store, body: dict[str, Any]) -> sqlite3.Row:
+    """The task that asks. What cannot be undone needs a look at its question, not one button for some texts."""
+    task = store.task(int(body["task"]))
+    if not task["question"] or task["question"] != body.get("question"):
+        raise HubError("the question changed, read the new one first")
+    if store.message(task["question"])["guarded"]:
+        raise HubError(
+            f"“{task['title']}” asks for something that cannot be undone: open it and answer there"
+        )
+    mine(task, reserved(store, config.load(), body))
+    return task
+
+
+def settle(store: Store, body: dict[str, Any], _: Reread) -> int:
+    task = confirm(store, body)
+    text = "\n\n".join(filter(None, [str(body["text"]).strip(), files.told(body.get("files") or [])]))
+    store.answer(task["id"], task["question"], text)
+    return task["id"]
+
+
+SENDS: dict[str, tuple[Callable[..., Any], Callable[[Store, dict[str, Any], Reread], int]]] = {
+    "begin": (ordered, begin),
+    "add": (addressed, add),
+    "answer": (confirm, settle),
+}
+
+
+def send(store: Store, body: dict[str, Any]) -> int:
+    """Texts for some places. They go out in some seconds, so that the user can take them back."""
+    shared = {key: body.get(key) for key in ("draft", "files", "seen")}
+    # The draft can go before the texts do, and they stay as private as it was.
+    shared["space"] = min(reserved(store, config.load(), {"draft": body.get("draft")}), default="")
+    parts = [{**part, "state": ""} for part in body["parts"]]
+    if not parts:
+        raise HubError("there is nothing to send")
+    for part in parts:
+        SENDS[part["do"]][0](store, {**part, **shared})
+    return store.queue({**shared, "input": body.get("input"), "parts": parts}, TAKE_BACK)
+
+
+def post_out(store: Store, reread: Reread) -> bool:
+    """Send what is due. A text that cannot go to its place becomes a draft: nothing is lost, and nothing goes twice."""
+    if not (row := store.due()):
+        return False
+    body = json.loads(row["body"])
+    shared = {"space": body["space"], "files": body["files"]}
+    for part in body["parts"]:
+        order, fault = {**part, **shared}, ""
+        if part["state"] in ("done", "failed"):
+            continue
+        if part["state"]:
+            fault = "the hub stopped while it sent this: look if the agent has it"
+        else:
+            part["state"] = "going"
+            store.posted(row["id"], body)
+            try:
+                part["task"] = SENDS[part["do"]][1](store, order, reread)
+                judge(store, body.get("input"), part)
+            except (HubError, term.TerminalError) as error:
+                fault = str(error)
+            except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as error:
+                log.failed("server.error", error, call="send")
+                fault = "the hub had an error"
+        if fault:
+            accounts = config.load()
+            space = min(reserved(store, accounts, order), default="")
+            store.add_draft(
+                part["text"], str(part.get("project") or ""), space, files=body.get("files") or []
+            )
+        part.update(state="failed" if fault else "done", fault=fault)
+        store.posted(row["id"], body)
+    used(store, body)
+    store.posted(row["id"], body, ended=True)
+    return True
+
+
+def judge(store: Store, number: int | None, part: dict[str, Any]) -> None:
+    """The router learns where its text went."""
+    asked = store.db.execute("select * from input where id=?", (number,)).fetchone() if number else None
+    if not asked or part.get("part") is None:
+        return
+    names = {str(path): name for name, path in config.load().names().items()}
+    said = json.loads(asked["parts"])[int(part["part"])]
+    chosen = f"new {names.get(part['project'], '')}" if part["do"] == "begin" else f"task {part['task']}"
+    ways = [f"task {way['task']}" if way["to"] == "task" else f"new {way['name']}" for way in said["ways"]]
+    store.judge(asked["account"], said["text"], " or ".join(ways).strip(), chosen)
 
 
 def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
@@ -848,6 +984,12 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
             text = brief.compose(decisions, [str(answer) for answer in body["answers"]])
         still_asks(task["session"], body.get("seen"))
         store.answer(task["id"], body.get("question"), str(text), hold=HOLD if body.get("undo") else 0)
+    elif name == "send":
+        return {"id": send(store, body)}
+    elif name == "unsend":
+        return store.unqueue(int(body["id"]))
+    elif name == "hurry":
+        store.hurry(int(body["id"]))
     elif name == "undo":
         store.undo(int(body["task"]))
     elif name == "autopilot":

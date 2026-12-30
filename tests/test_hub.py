@@ -34,7 +34,7 @@ from agent_hub import (
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.microphone import microphone
-from agent_hub.server import Hub, View, draft_place, server, session_name
+from agent_hub.server import SENDS, Hub, View, addressed, draft_place, post_out, server, session_name
 from agent_hub.store import Agent, HubError, Store, database
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -1472,8 +1472,36 @@ def routed(monkeypatch, store, accounts, agterm):
     return typed
 
 
-def test_the_router_proposes_a_place_one_time(hub, store, task, routed, monkeypatch):
-    def answer(*args):
+TEXT = "Слушай, export still loses\n the last row. И добавь фильтр в Done. Do not touch dotfiles"
+
+
+@pytest.mark.parametrize(
+    ("answer", "parts", "rest"),
+    [
+        (
+            "new app: добавь фильтр в Done\ntask 12: export still loses the last row\nall: Do not touch dotfiles",
+            [("task", "export still loses\n the last row"), ("new", "добавь фильтр в Done"), ("all", "Do not touch dotfiles")],
+            ["Слушай", "И"],
+        ),
+        ("task 12 or new: export", [("task", "export")], ["Слушай", "still loses\n the last row. И добавь фильтр в Done. Do not touch dotfiles"]),
+        ("task 12: the export loses a row", "not in the text", None),
+        ("task 12: export still\nnew: still loses", "two parts", None),
+        ("tell 12: export", "not a part", None),
+        ("all or task 12: export", "only tasks", None),
+    ],
+)  # fmt: skip
+def test_the_parts_have_only_words_of_the_user(answer, parts, rest):
+    if rest is None:
+        with pytest.raises(HubError, match=parts):
+            router.divide(TEXT, answer)
+        return
+    found, left = router.divide(TEXT, answer)
+    assert [(part["ways"][0]["to"], part["text"]) for part in found] == parts and left == rest
+
+
+def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypatch):
+    def answer(*args, parts=""):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(parts))
         return cli.run(cli.parser().parse_args(["route", *args]))
 
     code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Also the CSV export"})
@@ -1481,17 +1509,103 @@ def test_the_router_proposes_a_place_one_time(hub, store, task, routed, monkeypa
     assert code == 200
     assert routed[0][:2] == ("S20", "P20")
     assert f"Input {number}." in routed[0][2] and routed[0][2].endswith("\nAlso the CSV export")
-    assert json.loads(hub("GET", "/api/state")[1])["routes"] == []
+    assert json.loads(hub("GET", "/api/state")[1])["inputs"] == []
     monkeypatch.setenv("AGTERM_SESSION_ID", "S9")
     with pytest.raises(HubError, match="not open for this session"):
-        answer(str(number), "--task", str(task))
+        answer(str(number), "-", parts=f"task {task}: the CSV export")
     monkeypatch.setenv("AGTERM_SESSION_ID", "S20")
-    assert answer(str(number), "--task", str(task)) == 0
-    routes = json.loads(hub("GET", "/api/state")[1])["routes"]
-    assert [(r["id"], r["task"], r["title"]) for r in routes] == [(number, task, "Fix sign-in")]
+    assert answer(str(number), "-", parts=f"task {task}: the CSV export") == 0
+    [shown] = json.loads(hub("GET", "/api/state")[1])["inputs"]
+    assert (shown["id"], shown["rest"], shown["parts"][0]["ways"]) == (
+        number,
+        ["Also"],
+        [{"to": "task", "task": task}],
+    )
     with pytest.raises(HubError, match="not open"):
-        answer(str(number), "--new")
+        answer(str(number), "--answer", "Again")
     assert len(store.messages(task)) == 0  # only the user sends the text
+
+
+def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, monkeypatch, tmp_path):
+    mine = str(tmp_path / "code/app")
+    monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine)])
+    monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
+    asks, gone = store.start(LEAD, "Release", "/w", []), store.start(WORKER, "Gone", "/w", [])
+    question = ask(store, asks)
+    number = store.ask_router("personal", "S20", "Yes. Add a filter. Fix it")
+    store.routed(
+        number,
+        "S20",
+        *router.divide("Yes. Add a filter. Fix it", f"task {asks}: Yes\ntask {gone}: Add a filter"),
+        "",
+    )
+    parts = [
+        {"do": "answer", "task": asks, "question": question, "text": "Yes", "part": 0},
+        {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": 1},
+        {"do": "add", "task": gone, "text": "Fix it"},
+    ]
+    code, reply = hub("POST", "/api/send", {"input": number, "parts": parts, "files": []})
+    assert code == 200, reply
+    assert not post_out(store, lambda: None) and store.task(asks)["question"] == question
+    taken = json.loads(hub("POST", "/api/unsend", {"id": json.loads(reply)["id"]})[1])
+    assert [part["text"] for part in taken["parts"]] == ["Yes", "Add a filter", "Fix it"]
+    sent = json.loads(hub("POST", "/api/send", {"input": number, "parts": parts, "files": []})[1])["id"]
+    hub("POST", "/api/hurry", {"id": sent})
+    monkeypatch.setitem(SENDS, "add", (addressed, lambda *_: (_ for _ in ()).throw(HubError("closed"))))
+    assert post_out(store, lambda: None) and not post_out(store, lambda: None)
+    assert hub("POST", "/api/unsend", {"id": sent})[0] == 409
+    assert store.messages(asks)[-1]["text"] == "Yes" and store.task(asks)["state"] == "working"
+    assert [draft["text"] for draft in store.drafts()] == ["Fix it"]
+    [row] = json.loads(hub("GET", "/api/state")[1])["outbox"]
+    assert [(part["state"], part["fault"]) for part in row["parts"]] == [
+        ("done", ""),
+        ("done", ""),
+        ("failed", "closed"),
+    ]
+    assert [tuple(one) for one in store.score()] == [("personal", 1, 2)]
+    hub("POST", "/api/route", {"account": "personal", "text": "Next"})
+    assert f"you said task {gone}, the user sent it to new app" in routed[-1][2] and routed[-1][2].endswith(
+        "\nNext"
+    )
+    hub("POST", "/api/route", {"account": "personal", "text": "Next"})
+    assert "you said" not in routed[-1][2]
+
+
+def test_a_text_that_the_hub_was_sending_when_it_stopped_becomes_a_draft(hub, store, task, monkeypatch):
+    sent = []
+    monkeypatch.setitem(SENDS, "add", (addressed, lambda _, part, __: sent.append(part["text"]) or task))
+    parts = [{"do": "add", "task": task, "text": "One"}, {"do": "add", "task": task, "text": "Two"}]
+    number = json.loads(hub("POST", "/api/send", {"parts": parts, "files": []})[1])["id"]
+    body = json.loads(store.outbox()[0]["body"])
+    body["parts"][0]["state"] = "going"
+    store.posted(number, body)
+    store.hurry(number)
+    assert post_out(store, lambda: None)
+    assert [draft["text"] for draft in store.drafts()] == ["One"] and sent == ["Two"]
+
+
+def test_news_since_the_last_word_of_the_user(store, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    old, new = store.start(LEAD, "Old", "/w", []), store.start(WORKER, "New", "/w", [])
+    store.finish(LEAD, "Merged long ago", True)
+    store.db.execute("update change set at=at-9000 where task=?", (old,))
+    store.answer(new, None, "Go on")
+    store.need(WORKER, [brief.decision("Which color?", "Two are possible.", ["Red", "Blue"])])
+    third = store.start(Agent("claude", "S3", "P3", "conv-3"), "Third", "/w", [])
+    store.finish(Agent("claude", "S3", "P3", "conv-3"), "PR 9 is merged", True)
+    assert third and cli.news(store, 0) == 0
+    said = capsys.readouterr().out
+    assert "Which color?" in said and "PR 9 is merged" in said and "long ago" not in said
+    cli.news(store, 3)
+    assert "long ago" in capsys.readouterr().out
+
+
+def test_what_cannot_be_undone_needs_its_own_answer(hub, store):
+    task = store.start(LEAD, "Release", "/w", [])
+    store.need(LEAD, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])], "release")
+    part = {"do": "answer", "task": task, "question": store.task(task)["question"], "text": "Yes"}
+    code, reply = hub("POST", "/api/send", {"parts": [part], "files": []})
+    assert code == 409 and "cannot be undone" in json.loads(reply)["error"] and not store.outbox()
 
 
 @pytest.mark.parametrize(

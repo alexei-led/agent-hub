@@ -255,17 +255,49 @@ def new(store: Store, text: str, paths: list[str]) -> int:
 
 def route(store: Store, args: argparse.Namespace) -> int:
     """The answer of the router. The session is the proof: the hub typed the input there."""
-    if args.task:
-        one(args.task, store)
-    elif not args.new and not args.ask.strip():
-        raise HubError("the question is empty")
-    known = {name: str(path) for name, path in config.load().names().items()} if args.project else {}
-    if args.project and args.project not in known:
-        raise HubError(f"{args.project} is not in the project folders of config.json")
-    session = os.environ.get("AGTERM_SESSION_ID", "")
-    account = store.routed(args.input, session, args.task, known.get(args.project, ""), args.ask)
-    router.answered(config.load(), account)
-    print("the user sees your choice; stop now")
+    session, accounts = os.environ.get("AGTERM_SESSION_ID", ""), config.load()
+    if not args.answer.strip() and not args.parts:
+        raise HubError("give the parts on stdin with -, or --answer 'text'")
+    asked = store.input(args.input, session)
+    parts, rest = router.divide(asked["text"], sys.stdin.read() if args.parts else "")
+    known = {name: str(path) for name, path in accounts.names().items()}
+    for way in (way for part in parts for way in part["ways"]):
+        if way["to"] == "task":
+            one(way["task"], store)
+        elif way.get("name"):
+            if way["name"] not in known:
+                raise HubError(f"{way['name']} is not in the project folders of config.json")
+            way["project"] = known[way["name"]]
+    if not parts and not args.answer.strip():
+        raise HubError("there are no parts")
+    store.routed(args.input, session, parts, rest if parts else [], args.answer)
+    router.answered(accounts, asked["account"])
+    left = f" You left out: {'; '.join(rest)}. If this has content, tell the user." if parts and rest else ""
+    print(f"the user sees your proposal; stop now.{left}")
+    return 0
+
+
+def news(store: Store, hours: float) -> int:
+    since = time.time() - hours * 3600 if hours else store.last_word() or time.time() - 86400
+    print(f"Since {time.strftime('%m-%d %H:%M', time.localtime(since))}:")
+    now, ended = readable(store.tasks(time.time()), store), readable(store.ended_since(since), store)
+    for title, rows in (
+        ("Asks the user", [row for row in now if row["state"] == "asking"]),
+        ("Finished", [row for row in ended if row["state"] == "done"]),
+        ("Failed or dropped", [row for row in ended if row["state"] == "failed"]),
+        ("At work", [row for row in now if row["state"] == "working"]),
+        ("Waits for something else", [row for row in now if row["state"] == "waiting"]),
+    ):
+        lines = []
+        for row in rows:
+            asks = (
+                brief.render(json.loads(store.message(row["question"])["decisions"]))
+                if row["question"]
+                else ""
+            )
+            lines.append(show(row, store, False) + (f"\n  {asks}" if asks else ""))
+        if lines:
+            print(f"\n{title}:\n" + "\n".join(lines))
     return 0
 
 
@@ -299,13 +331,12 @@ def parser() -> argparse.ArgumentParser:
     new.add_argument("text", nargs="?", default="", help="what must be done, or - for stdin")
     new.add_argument("--file", action="append", default=[], help="an image, or a sound that becomes text")
     add("add", "Put a text, an image or a sound from stdin in a draft. For a shortcut on the iPhone.")
-    way_to = add("route", "The router says where a text of the user belongs.")
+    way_to = add("route", "The router says where the parts of a text of the user belong.")
     way_to.add_argument("input", type=int)
-    place = way_to.add_mutually_exclusive_group(required=True)
-    place.add_argument("--task", type=int, help="the task that it continues")
-    place.add_argument("--new", action="store_true", help="it is new work")
-    place.add_argument("--ask", default="", help="one question for the user")
-    way_to.add_argument("--project", default="", help="the name of the repository of new work")
+    way_to.add_argument("parts", nargs="?", choices=("-",), help="the parts on stdin: 'task 12: exact quote'")
+    way_to.add_argument("--answer", default="", help="an answer or a question for the user")
+    recent = add("news", "Say what finished and what waits since the last word of the user.")
+    recent.add_argument("--hours", type=float, default=0, help="for the last hours in place of that")
     keeper = add("router", "Start the router, or show it.")
     keeper.add_argument("action", nargs="?", choices=("start", "here"), default="start")
     keeper.add_argument("--account", default="", help="without it, the first router in config.json")
@@ -439,6 +470,8 @@ def run(args: argparse.Namespace) -> int:
         return route_way(store, args)
     if args.command == "route":
         return route(store, args)
+    if args.command == "news":
+        return news(store, args.hours)
     agent = caller(store)
     if args.command == "history":
         task = store.current(agent.conversation)
