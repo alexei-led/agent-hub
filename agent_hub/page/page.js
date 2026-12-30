@@ -834,6 +834,7 @@ function writeIn(into, text) {
   if (field) field.value = text;
   if (into === "new") {
     if (!report) saved("new", text);
+    hold();
     drawLine();
     if (!picker) fill(); // the user writes in the search field of a list
   } else {
@@ -988,8 +989,10 @@ async function took({ into }, draft) {
   const found = into === "new" && report;
   if (found) {
     const now = { text: $("text").value, files: attached };
-    if (!(await post("draft", { draft: found.hub, ...now, seen: found.files }))) return;
+    const order = { draft: found.hub, ...now, seen: found.files, base: found.text };
+    if (!(await post("draft", order))) return;
     Object.assign(found, now);
+    hold();
   }
   post("draft", { draft, delete: true, keep: into === "new" });
 }
@@ -2220,7 +2223,10 @@ function guess(p = pieces[nth]) {
     used = [project, ...also].filter(Boolean),
     unknown = used.find((name) => !named(name)),
     // A private repository takes only agents of its account.
-    only = [...used.map((name) => named(name)?.space), report?.space].find((s) => setup.private.includes(s)),
+    only = [...used, ...names]
+      .map((name) => named(name)?.space)
+      .concat(report?.space)
+      .find((s) => setup.private.includes(s)),
     home = only || named(project)?.space,
     account = (l) => l.split(" ")[1],
     allowed = setup.launch.filter((l) => !only || account(l) === only),
@@ -2918,6 +2924,7 @@ function replyParts() {
 }
 // The hub examines whose work the text is.
 const places = (g) => ({
+  named: foldersIn(g.text),
   project: named(g.project)?.path || "",
   also: g.also.map((name) => named(name)?.path).filter(Boolean),
 });
@@ -3071,7 +3078,12 @@ function settle() {
       const inside = got.parts.find((p) => at < p.at + p.text.length && p.at < at + one.length);
       return inside ? free(one, inside.at + inside.text.length) : at;
     };
-    const left = long.map((one) => ({ ...blank(), to: "skip", text: one, first: one, at: free(one) }));
+    let from = 0; // the same words can be left out two times
+    const left = long.map((one) => {
+      const at = free(one, from);
+      from = at + one.length;
+      return { ...blank(), to: "skip", text: one, first: one, at };
+    });
     pieces = [...found, ...left].sort((a, b) => a.at - b.at);
     if (pieces.length === 1) {
       if (pieces[0].to === "all") pieces[0].to = "";
@@ -3129,7 +3141,14 @@ function handedOver(found, text, files) {
   if (same) emptyLine();
 }
 const foldersIn = (words) => mentioned(words).map((name) => named(name).path);
-let ticket = ""; // the same one until the hub replies, so that a second push sends nothing twice
+// The same text to the same places has one ticket until the hub replies, so a second push sends nothing twice.
+function ticketFor(order) {
+  const last = JSON.parse(saved("ticket") || "{}");
+  if (last.order === order) return last.id;
+  const id = crypto.randomUUID();
+  saved("ticket", JSON.stringify({ id, order }));
+  return id;
+}
 async function sendAll() {
   const found = report, // the user can close the line before the reply, and open it again
     text = $("text").value,
@@ -3151,8 +3170,8 @@ async function sendAll() {
       return {
         do: "begin",
         text: words,
-        named: foldersIn(common.join("\n")),
         ...places(g),
+        named: foldersIn(words),
         launch: g.launch,
         workspace: g.workspace,
         team: g.team,
@@ -3169,19 +3188,19 @@ async function sendAll() {
     if (!found) saved("project", g.project);
   }
   leaves(files);
-  ticket ||= crypto.randomUUID();
   const got = await post("send", {
-    ticket,
+    ticket: ticketFor(JSON.stringify([was.text, parts, files])),
     input: routing?.id,
     text: was.text,
     parts,
     files,
     draft: found?.hub,
     seen: found?.files,
+    base: found?.hub && found.text,
   });
   starting = false;
   if (!got) return fill();
-  ticket = "";
+  saved("ticket", "");
   outgoing[got.id] = was;
   handedOver(found, text, files);
   if ($("new").open && report === found) $("new").close();
@@ -3192,8 +3211,10 @@ async function takeBack(id) {
   const body = await post("unsend", { id }); // the text is in Drafts now, also if this page does not get the reply
   if (!body) return;
   if (body.draft) return note("The text is in Drafts again.");
-  if ($("new").open || $("text").value.trim() || attached.length) return note("The text is in Drafts.");
-  const was = outgoing[id] || body; // another page can have sent it
+  const was = outgoing[id] || (!body.whose && body); // another page can have sent it
+  // The line does not know that a text is private if it names no repository. The draft does.
+  if (!was || $("new").open || $("text").value.trim() || attached.length)
+    return note("The text is in Drafts.");
   $("text").value = was.text;
   saved("new", was.text);
   setFiles(was.files);
@@ -3460,7 +3481,7 @@ $("new").onclose = () => {
     // An empty field does not delete the draft: "Delete" in the list does.
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
       unsaved[hub] = { text: now, files: attached };
-      post("draft", { draft: hub, text: now, files: attached, seen: files }).then(
+      post("draft", { draft: hub, text: now, files: attached, seen: files, base: text }).then(
         (taken) => taken && release(hub),
       );
     }

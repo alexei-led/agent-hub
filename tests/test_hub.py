@@ -1575,7 +1575,8 @@ def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypat
     assert len(store.messages(task)) == 0  # only the user sends the text
 
 
-def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, monkeypatch, tmp_path):
+def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, agterm, routed, monkeypatch, tmp_path):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     mine = str(tmp_path / "code/app")
     monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine)])
     monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
@@ -1655,7 +1656,8 @@ def test_news_since_the_last_word_of_the_user(store, monkeypatch, capsys):
     assert "long ago" in capsys.readouterr().out
 
 
-def test_autopilot_does_not_overtake_the_user(hub, store):
+def test_autopilot_does_not_overtake_the_user(hub, store, agterm):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     task = store.start(LEAD, "Merge", "/w", [])
     question = ask(store, task)
     store.autopilot(task, True)
@@ -1823,11 +1825,12 @@ def test_a_text_joins_a_task_one_time(hub, store, task, agterm):
     draft = store.add_draft("Also the CSV")
     text = {"task": task, "text": "Also the CSV", "draft": draft}
     assert place(hub, "add", text)[0] == 409 and store.task(task)["question"] == question
-    store.answer(task, question, "Yes")
     store.register(replace(LEAD, conversation="conv-2"))  # after /clear
-    code, reply = place(hub, "add", text)
-    assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
-    store.register(LEAD)
+    answer = {"task": task, "question": question, "text": "Yes"}
+    for do, order in (("answer", answer), ("add", text)):
+        code, reply = place(hub, do, order)
+        assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
+        store.answer(task, question, "Yes") if do == "answer" else store.register(LEAD)
     assert place(hub, "add", text)[0] == 200
     before = len(store.messages(task))
     assert place(hub, "add", text)[0] == 409  # from a second page
@@ -1845,6 +1848,15 @@ def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
     assert not (files.folder() / old).exists() and files.find(new)
     assert hub("POST", "/api/draft", {**save, "files": [old]})[0] == 200  # and one that still shows it
     assert json.loads(store.draft(draft)["files"]) == [new]
+    order = {
+        **save,
+        "text": "Fix that",
+        "files": [new],
+        "seen": [new],
+        "base": "Fix",
+    }  # it has the first text
+    assert hub("POST", "/api/draft", order)[0] == 200
+    assert [row["text"] for row in store.drafts()] == ["Fix it", "Fix that"]
     store.edit_draft(draft, "Fix it", [new, extra], [new])
     assert place(hub, "add", {"task": task, "text": "Fix it", "files": [new], "draft": draft})[0] == 200
     assert json.loads(store.draft(draft)["files"]) == [extra]

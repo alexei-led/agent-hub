@@ -719,6 +719,12 @@ def addressed(store: Store, body: dict[str, Any]) -> sqlite3.Row:
     mine(task, reserved(store, config.load(), body))
     if task["question"]:
         raise HubError("this task asks you something: open it and answer first")
+    reachable(store, task)
+    return task
+
+
+def reachable(store: Store, task: sqlite3.Row) -> None:
+    """An open session can have a different agent or conversation now, for example after /clear."""
     if node := term.sessions().get(task["session"]):
         now = store.current(task["conversation"]) if task["conversation"] else None
         if now and now["id"] != task["id"]:
@@ -727,7 +733,6 @@ def addressed(store: Store, body: dict[str, Any]) -> sqlite3.Row:
         known = lives and lives.conversation == task["conversation"] and term.agent(node) == task["kind"]
         if task["conversation"] and not known:
             raise HubError("the agent of this task cannot take messages: look at its terminal")
-    return task
 
 
 def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
@@ -762,6 +767,7 @@ def confirm(store: Store, body: dict[str, Any]) -> sqlite3.Row:
             f"“{task['title']}” asks for something that cannot be undone: open it and answer there"
         )
     mine(task, reserved(store, config.load(), body))
+    reachable(store, task)
     return task
 
 
@@ -801,6 +807,7 @@ def send(store: Store, body: dict[str, Any]) -> int:
         return known
     accounts = config.load()
     shared = {"draft": body.get("draft"), "files": body.get("files") or [], "seen": body.get("seen") or []}
+    shared["base"] = body.get("base")
     # The draft can go before the texts do, and they stay as private as it was.
     shared["space"] = min(reserved(store, accounts, {"draft": shared["draft"]}), default="")
     parts = [{**part, "state": "", "fault": ""} for part in body["parts"]]
@@ -996,7 +1003,8 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
                 files.drop(names)
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
-            files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
+            gone = store.edit_draft(int(body["draft"]), str(body["text"]), names, seen, body.get("base"))
+            files.drop(gone)
     elif name == "listen":
         voice.ready()  # not after the user spoke
 

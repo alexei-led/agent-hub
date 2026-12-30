@@ -389,13 +389,22 @@ class Store:
             raise HubError("this draft is gone")
         return row
 
-    def edit_draft(self, number: int, text: str, files: Sequence[str], seen: Sequence[str]) -> list[str]:
+    def edit_draft(
+        self, number: int, text: str, files: Sequence[str], seen: Sequence[str], base: str | None = None
+    ) -> list[str]:
         """Returns the files that the user removed. seen: another page can add a file that this one does not know."""
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
             self.free_draft(number)
+            self._keep_newer(number, base)
             return self._change_draft(number, text, files, seen)
+
+    def _keep_newer(self, number: int, base: str | None) -> None:
+        """base is the text that the page opened. What another page wrote after that becomes its own draft."""
+        row = self.draft(number)
+        if base is not None and row["text"].strip() not in ("", base.strip()):
+            self._keep_draft(row["text"], row["project"], row["space"], row["author"], ())
 
     def _change_draft(self, number: int, text: str, files: Sequence[str], seen: Sequence[str]) -> list[str]:
         old = json.loads(self.draft(number)["files"])
@@ -521,7 +530,7 @@ class Store:
         with self.write():
             if body["draft"]:
                 self.free_draft(body["draft"])
-                self.draft(body["draft"])  # a different page can have sent all of it
+                self._keep_newer(body["draft"], body["base"])  # refuses a draft that is gone
             cursor = self.db.execute(
                 "insert into outbox(due,body) values(?,?)", (time.time() + delay, json.dumps(body))
             )
