@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlencode
 
 import pytest
@@ -548,9 +549,8 @@ def test_the_repository_or_folder_decides_whose_work_it_is(accounts, tmp_path):
     assert accounts.owner(str(tmp_path), ["https://github.com/someone/app/issues/3"]) == ""
 
 
-def test_only_its_own_account_reads_a_private_task(accounts, store, monkeypatch, capsys):
-    store.register(WORKER)
-    task = str(store.start(WORKER, "Fix billing", "/w", [], "work"))
+def command(monkeypatch, capsys):
+    """Runs one agent-hub command as the agent of a conversation, and returns what it prints."""
 
     def run(conversation, pane, *args):
         hook_env(monkeypatch)
@@ -560,6 +560,41 @@ def test_only_its_own_account_reads_a_private_task(accounts, store, monkeypatch,
         cli.main()
         return "".join(capsys.readouterr())
 
+    return run
+
+
+def test_an_agent_hears_of_each_running_task_one_time(store, accounts, agterm, monkeypatch, capsys):
+    run = command(monkeypatch, capsys)
+    for session in ("S5", "S6"):
+        agterm[session] = node(session, "active")
+    store.register(WORKER)
+    store.start(WORKER, "Client work", "/c", [], "work")
+    store.start(Agent("claude", "S7", "P7", "conv-7"), "Closed session", "/d", [])
+    store.register(Agent("claude", "S8", "P8", "conv-8"))
+    store.start(Agent("claude", "S8", "P8", "conv-8"), "Before clear", "/e", [])
+    store.register(Agent("claude", "S8", "P8", "conv-after-clear"))
+    mine = store.start(LEAD, "Sign-in", "/work/app", [])
+    assert "Other tasks run" not in run("conv-1", "P1", "stage", "planning", "alone")
+    store.start(Agent("claude", "S6", "P6", "conv-6"), "Load\ntest", "/work/other", [])
+    with monkeypatch.context() as broken:
+        broken.setattr(term, "sessions", Mock(side_effect=term.TerminalError("no socket")))
+        assert "Other tasks run" not in run("conv-1", "P1", "stage", "implementing", "work")
+    said = run("conv-1", "P1", "stage", "implementing", "work")
+    assert "Load test (/work/other)" in said and "not the user" in said
+    assert "Client work" not in said and "Closed session" not in said and "Before clear" not in said
+    assert "Load test" not in run("conv-1", "P1", "stage", "implementing", "more work")
+    assert "Sign-in (/work/app)" in run("conv-6", "P6", "plan", "1", "measure")
+    assert "Load test" in run("conv-9", "P1", "resume", str(mine))  # a new agent knows nothing
+    store.continued(mine, "S9", "claude")  # the user continues it from the page
+    store.register(Agent("claude", "S9", "P9", "conv-10"))
+    assert "Load test" in run("conv-10", "P9", "resume", str(mine))
+
+
+def test_only_its_own_account_reads_a_private_task(accounts, store, monkeypatch, capsys):
+    store.register(WORKER)
+    task = str(store.start(WORKER, "Fix billing", "/w", [], "work"))
+
+    run = command(monkeypatch, capsys)
     assert "Fix billing" in run("conv-5", "P5", "history", task)
     for args in (
         ["peers"],
