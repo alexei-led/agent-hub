@@ -151,7 +151,7 @@ sequenceDiagram
   Claude-->>Page: Corrected text
 ```
 
-A recording ends after 5 minutes, and the page then asks for its text. If no page asks for the level for 60 seconds, the hub ends the recording. Each recording is a draft before it becomes text. The page deletes this draft when the text is safe in a different place, thus nothing is lost if the page closes. The draft of an answer has the account of its task. The draft of a new task has the account of a private repository or a private draft that is in the window when the recording starts. An update of the hub waits until the draft has its text. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
+A recording ends after 5 minutes, and the page then asks for its text. If no page asks for the level for 60 seconds, the hub ends the recording. Each recording is a draft before it becomes text. The page deletes this draft when the text is safe in a different place, thus nothing is lost if the page closes. The draft of an answer has the private account of its task or of the folder of its session. Without one, it has the account of the agent. The draft of a new task has the account of a private repository or a private draft that is in the window when the recording starts. An update of the hub waits until the draft has its text. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
 
 The models of tinyasr are not in the package. `agent-hub voice --install` downloads them from one commit and compares their SHA-256. The hub operates without them.
 

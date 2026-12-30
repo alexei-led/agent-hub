@@ -95,7 +95,7 @@ class Microphone:
                 try:
                     place = self.stop(name)  # before all that can fail
                 except HubError:
-                    return  # a page took it at this moment
+                    return  # a page took it at this moment, or there is no recording
                 try:
                     left(name, place)
                 except (HubError, OSError, sqlite3.Error) as error:
@@ -130,6 +130,7 @@ class Microphone:
                 stop.unlink(missing_ok=True)
             if not path.exists():
                 self.unsaved.discard(name)
+                log.write("microphone.error", "no recording")
                 raise HubError("the microphone made no recording")
             os.chmod(path, 0o600)
             return self.place

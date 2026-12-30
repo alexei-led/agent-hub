@@ -145,7 +145,7 @@ class Doctor:
                 f"the hooks run version {__version__}, as this command does",
                 f"they run {installed}",
                 "~/.local/bin/agent-hub --version",
-                "install.py, cli.py home()",
+                "install.py, voice.py home()",
             )
         self.claude(accounts)
         self.pi(root)

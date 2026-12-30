@@ -640,9 +640,11 @@ pre {
 }
 .own {
   display: flex;
-  flex-wrap: wrap;
   gap: 8px;
   align-items: flex-end;
+}
+.own:has(.voice.active) {
+  flex-wrap: wrap;
 }
 .own textarea,
 .own .marks {

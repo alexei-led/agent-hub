@@ -897,21 +897,28 @@ function wave(node = document.querySelector(".mic.on")?.parentNode) {
     bar.style.height = `${Math.min(100, Math.max(8, (speech.levels[i] + 55) * 2))}%`; // from -55 dB
   });
 }
-async function speakNew() {
+function speakNew() {
   if (speech && speaks(speech.into)) return;
-  await compose(); // the draft of the recording needs the repository in the window
-  if ($("new").open) speak("new");
+  compose();
+  speak("new");
 }
 async function speak(into, x) {
-  if ((speech && speaks(speech.into)) || (into === "new" && locked())) return;
+  if ((speech && speaks(speech.into)) || (into === "new" && (locked() || (report && !report.hub)))) return;
   const mine = { into, x, report, phase: "wait", levels: Array(40).fill(-60) };
   speech = mine;
   if (x) decide(x); // autopilot must not answer while the user speaks
   drawVoice();
+  if (into === "new" && !setup) {
+    await choosing; // the draft of the recording needs the repository in the window
+    if (!shows(mine)) {
+      speech = null;
+      return drawVoice();
+    }
+  }
   const started = await post("listen", whose(x));
   if (started) Object.assign(mine, { phase: "record", since: Date.now(), file: started.file });
   else speech = null;
-  if (into === "new") fill();
+  if (into === "new" && !picker) fill();
   drawVoice();
   while (speech === mine && mine.phase === "record") {
     if (!shows(mine)) return finishSpeech();
@@ -2359,7 +2366,9 @@ function setFiles(names) {
   attached = names;
   if (!report) saved("files", JSON.stringify(names));
   markDraft();
-  fill();
+  if (picker)
+    drawFiles(); // the user writes in the search field of a list
+  else fill();
 }
 // The text of a draft is on its way to an agent, and the draft goes with it.
 const locked = () => starting && !!report && report === leaving;
@@ -2417,10 +2426,11 @@ async function play(place, name) {
 // Each way to add a file. A sound also gives its words.
 async function attach(send) {
   if (locked()) return;
-  const into = report,
-    from = whose();
+  const into = report;
   coming.push(into);
   fill();
+  if (!setup) await choosing;
+  const from = report === into ? whose() : { draft: into?.hub };
   const got = await send();
   coming.splice(coming.indexOf(into), 1);
   if (!got) return fill();
@@ -2469,7 +2479,8 @@ document.addEventListener("drop", (e) => {
   if (!all.length) return;
   e.preventDefault();
   if (report && !report.hub) return;
-  compose().then(() => $("new").open && all.forEach((file) => void attach(upload(file))));
+  compose();
+  for (const file of all) attach(upload(file));
 });
 
 // The router says where the text belongs. The user confirms it, and without a router selects the place.
@@ -2670,7 +2681,7 @@ visualViewport.onresize = visualViewport.onscroll = () => {
 const markDraft = () =>
   $("add").classList.toggle("draft", !!saved("new").trim() || (saved("files") || "[]") !== "[]");
 const unsaved = {}; // the text and the files of a draft that the hub did not take
-async function compose(found) {
+function compose(found) {
   if ($("new").open) return;
   if (found) {
     report = { ...found, kept: { over, attached } };
@@ -2689,6 +2700,10 @@ async function compose(found) {
   $("text").focus();
   $("text").setSelectionRange(at, at);
   $("text").scrollTop = found ? 0 : $("text").scrollHeight;
+  choosing = readSetup();
+}
+let choosing = null;
+async function readSetup() {
   try {
     setup = await (await fetch("/api/start")).json();
     if (report?.hub) over.project ??= setup.projects.find((p) => p.path === report.project)?.name;
