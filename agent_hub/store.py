@@ -391,6 +391,7 @@ class Store:
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
+            self.free_draft(number)
             old = json.loads(self.draft(number)["files"])
             kept = [name for name in files if name in old or name not in seen]
             kept += [name for name in old if name not in seen and name not in files]
@@ -410,6 +411,7 @@ class Store:
     def drop_draft(self, number: int) -> list[str]:
         """Returns its files: a task can still use them."""
         with self.write():
+            self.free_draft(number)
             row = self.draft(number)
             self.db.execute("delete from draft where id=?", (number,))
             return json.loads(row["files"])
@@ -489,14 +491,30 @@ class Store:
         """How many places were right. The router was not sure about one with "or"."""
         return self.db.execute(
             "select account, sum(said=chosen) good, count(*) total from verdict"
-            " where at>? and said not like '% or %' group by account",
+            " where at>? and said not like '% or %' and said!='new' group by account",
             (since,),
         ).fetchall()
 
     # Texts that go out in some seconds, so that the user can take them back
 
+    def going(self) -> list[dict[str, Any]]:
+        """The texts that did not all go out yet."""
+        rows = self.db.execute("select body from outbox where not ended").fetchall()
+        return [json.loads(row["body"]) for row in rows]
+
+    def answering(self) -> set[int]:
+        """The tasks to which the user sends an answer now, so autopilot must not be faster."""
+        return {part["task"] for body in self.going() for part in body["parts"] if part["do"] == "answer"}
+
+    def free_draft(self, number: int) -> None:
+        """A second page can still show a draft that goes out."""
+        if any(body["draft"] == number for body in self.going()):
+            raise HubError("this draft goes to an agent now")
+
     def queue(self, body: dict[str, Any], delay: float) -> int:
         with self.write():
+            if body["draft"]:
+                self.free_draft(body["draft"])
             cursor = self.db.execute(
                 "insert into outbox(due,body) values(?,?)", (time.time() + delay, json.dumps(body))
             )
@@ -516,16 +534,24 @@ class Store:
             if not row:
                 raise HubError("too late, the text is on its way")
             self.db.execute("delete from outbox where id=?", (number,))
-            return json.loads(row["body"])
+            body = json.loads(row["body"])
+            for part in body["parts"]:
+                if part["do"] == "answer":  # the time of autopilot starts again, as after undo()
+                    self.db.execute(
+                        "update task set autopilot=? where id=? and autopilot>0", (time.time(), part["task"])
+                    )
+            return body
 
     def hurry(self, number: int) -> None:
         with self.write():
             self.db.execute("update outbox set due=min(due,?) where id=?", (time.time(), number))
 
     def due(self) -> sqlite3.Row | None:
-        return self.db.execute(
-            "select * from outbox where not ended and due<=? order by id limit 1", (time.time(),)
-        ).fetchone()
+        look = "select * from outbox where not ended and due<=? order by id limit 1", (time.time(),)
+        if not self.db.execute(*look).fetchone():
+            return None
+        with self.write():  # an "Undo" that is not at its end can still take it away
+            return self.db.execute(*look).fetchone()
 
     def posted(self, number: int, body: dict[str, Any], ended: bool = False) -> None:
         with self.write():
@@ -941,7 +967,7 @@ class Store:
 
     def pick(self, task: sqlite3.Row) -> tuple[str, float] | None:
         """What autopilot will answer, and when. A question for the user only is never answered."""
-        if not task["autopilot"] or not task["question"]:
+        if not task["autopilot"] or not task["question"] or task["id"] in self.answering():
             return None
         asked = self.message(task["question"])
         decisions = json.loads(asked["decisions"])

@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -139,6 +140,18 @@ def drop(names: list[str]) -> None:
     for name in names:
         if NAME.fullmatch(name):
             (folder() / name).unlink(missing_ok=True)
+
+
+def copies(names: list[str]) -> list[str]:
+    """For a draft whose files a task has too: each of them can go without the other."""
+    made = []
+    for name in names:
+        with suppress(HubError, OSError):
+            old = find(name)
+            new = fresh(old.suffix.lstrip("."))
+            new.write_bytes(old.read_bytes())
+            made.append(new.name)
+    return made
 
 
 def told(names: list[str]) -> str:

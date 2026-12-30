@@ -283,6 +283,7 @@ def news(store: Store, hours: float) -> int:
     now, ended = readable(store.tasks(time.time()), store), readable(store.ended_since(since), store)
     for title, rows in (
         ("Asks the user", [row for row in now if row["state"] == "asking"]),
+        ("Stopped without a reason, so the user must look", [row for row in now if row["state"] == "quiet"]),
         ("Finished", [row for row in ended if row["state"] == "done"]),
         ("Failed or dropped", [row for row in ended if row["state"] == "failed"]),
         ("At work", [row for row in now if row["state"] == "working"]),

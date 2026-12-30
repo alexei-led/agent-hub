@@ -16,7 +16,6 @@
     </div>
     <div class="top">
       <input id="find" type="search" placeholder="Find any task" aria-label="Find any task" autocomplete="off">
-      <button id="add" type="button" class="go">New task <kbd>n</kbd></button>
     </div>
     <div id="list"></div>
     <div id="bar"></div>
@@ -27,19 +26,31 @@
   </nav>
   <main id="task"></main>
 </div>
-<dialog id="new" aria-label="New task">
+<footer id="line">
+  <div id="outgoing" role="status"></div>
+  <div id="say">
+    <div id="talk"></div>
+    <button id="add" type="button">Say or write anything: work, an answer, a question</button>
+    <small class="dim"><kbd>n</kbd> write <kbd>m</kbd> speak</small>
+  </div>
+</footer>
+<dialog id="new" aria-label="Your text">
   <form>
-    <div class="titlebar"><strong>New task</strong><button type="button" class="link leave" aria-label="Close. The draft stays.">Close <kbd>Esc</kbd></button></div>
-    <div class="ink"><div class="marks" aria-hidden="true"></div><textarea id="text" rows="3" aria-label="What must be done?" placeholder="What must be done? Name the repositories, or write the word “team”."></textarea></div>
-    <div id="dictate" class="voice" data-voice="new"></div>
-    <div id="files" hidden></div>
-    <div id="chips"></div>
+    <section id="reply" role="status" hidden></section>
+    <div class="ink"><div class="marks" aria-hidden="true"></div><textarea id="text" rows="1" aria-label="Work, an answer or a question" placeholder="Work, an answer or a question. You can say some things in one text."></textarea></div>
+    <div id="places"></div>
+    <div id="settings" hidden>
+      <div id="chips"></div>
+      <label><input id="pilot" type="checkbox"> Autopilot: take recommended answers after 10 s</label>
+    </div>
     <div id="picks" hidden></div>
+    <div id="files" hidden></div>
     <section id="advice" aria-label="Router" role="status" hidden></section>
     <section id="similar" aria-label="Similar tasks"></section>
+    <p id="plan" class="dim" role="status"></p>
     <div id="send">
-      <p id="plan" class="dim" role="status"></p>
-      <label><input id="pilot" type="checkbox"> Autopilot: take recommended answers after 10 s</label>
+      <div id="dictate" class="voice" data-voice="new"></div>
+      <button type="button" class="link leave">Later <kbd>Esc</kbd></button>
       <button id="start" type="submit" class="go" disabled>Start <kbd>⌘↵</kbd></button>
     </div>
   </form>
