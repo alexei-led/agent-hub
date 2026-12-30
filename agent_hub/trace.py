@@ -233,6 +233,8 @@ class Trace:
     def nobody(self) -> str:
         """Why no agent takes messages for this task, whatever its marks say."""
         if not self.task["conversation"]:
+            if self.store.refused(self.task["id"]):
+                return "the agent in the new session has a different account or kind: examine accounts and launch"
             return "no agent has started in the new session"
         current = self.store.current(self.task["conversation"])
         if current and current["id"] != self.task["id"]:

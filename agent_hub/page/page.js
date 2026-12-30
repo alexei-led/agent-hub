@@ -1406,7 +1406,8 @@ function mainCard(x) {
       ),
       rest
         ? el("pre", null, rest)
-        : inTerminal(x) &&
+        : !asked &&
+            inTerminal(x) &&
             el("p", null, "It can be a permission, a login or the question if you trust the folder."),
       options(
         inTerminal(x) || !(x.id || x.agent)

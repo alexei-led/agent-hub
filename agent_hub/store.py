@@ -187,7 +187,8 @@ class Store:
     def _take(self, agent: Agent) -> None:
         """The first agent in a session that begin() or continued() opened takes the task, on its account only."""
         task = self.db.execute(
-            "select * from task where session=? and conversation=''", (agent.session,)
+            "select * from task where session=? and conversation='' and state not in ('done','failed')",
+            (agent.session,),
         ).fetchone()
         if not task:
             return
@@ -213,6 +214,17 @@ class Store:
         """The agent can be faster than the hub: it is in the session before the task."""
         for row in self.db.execute("select * from pane where session=?", (session,)).fetchall():
             self._take(Agent(**{key: row[key] for key in row.keys()}))  # noqa: SIM118
+
+    def handed(self, conversation: str) -> bool:
+        """The page gave this agent a task, and the agent has not read it yet."""
+        task = self.current(conversation)
+        return bool(task) and bool(
+            self.db.execute(
+                "select 1 from message where task=? and kind in ('task','resumed') and author='user'"
+                " and delivered is null",
+                (task["id"],),
+            ).fetchone()
+        )
 
     def refused(self, task_id: int) -> str:
         """Why the agent in the new session of this task did not get it."""
@@ -772,6 +784,8 @@ class Store:
             self._set(task_id, state=state, question=asked if state == "asking" else None, note=note, seen=0)
             # The time of autopilot starts again, as after undo().
             self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
+            if not task["conversation"]:
+                self._arrived(task["session"])
 
     def unfinished(self, task_id: int) -> None:
         """The task is not finished, although it looks like it."""

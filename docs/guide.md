@@ -279,7 +279,7 @@ A task that has an open question stays in "Needs you", also with a closed sessio
 
 ## Sessions without a task
 
-"No task" shows the Claude Code and Pi sessions for which there is no task. For each, "Track" asks the agent to open a task, and "Close" closes the session. "Close 2 idle > 4 h" closes all that did nothing for 4 hours. It asks you once more before it closes them. The hub never closes a session by itself, and it does not close one that works or asks something. You can undo a close in agterm for a short time.
+"No task" shows the Claude Code and Pi sessions for which there is no task. For each, "Track" asks the agent to open a task, and "Close" closes the session. "Close 2 idle > 4 h" closes all that did nothing for 4 hours. It asks you once more before it closes them. The hub never closes a session by itself, only a new one for which it could not save the task, and it does not close one that works or asks something. You can undo a close in agterm for a short time.
 
 ## Notifications
 

@@ -396,8 +396,8 @@ class View:
         opened = open_tasks(self.store) if needs == "result" and node else {}
         stopped = node and needs == "terminal"
         text, dialog = self._shown(node) if stopped else ("", "")
-        if stopped and not row["conversation"]:
-            text = self.store.refused(row["id"]) or text
+        if stopped and not row["conversation"] and (why := self.store.refused(row["id"])):
+            text, dialog = why, ""
         said = self.store.messages(row["id"]) if full else self.store.highlights(row["id"])
         messages = [dict(message) for message in said]
         question = dict(self.store.message(row["question"])) if row["question"] else None
@@ -587,7 +587,7 @@ def launch_command(accounts: config.Config, agent: str, owners: dict[str, str]) 
 
 
 @contextmanager
-def handed(session: str) -> Iterator[None]:
+def closes_on_fault(session: str) -> Iterator[None]:
     """A session that gets no task after a fault must not stay open: its agent knows nothing."""
     try:
         yield
@@ -622,7 +622,6 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
         team += LIMIT.format(account=account)
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
     session = term.open_session(command, session_name(text, folder), folder, "", name)
-    reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [told] if told else []
@@ -630,7 +629,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     # One private repository, or a private agent that wrote the draft, makes the task private.
     space = min(theirs, default=owners[folder]) or account
     goal = str(body.get("goal") or "")
-    with handed(session):
+    with closes_on_fault(session):
+        reread()
         task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
         store.works_in(task, config.checkout(path), path, "")
@@ -717,8 +717,8 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
     name = session_name(task["title"], task["checkout"])
     session = term.open_session(command, name, folder, task["workspace"] if known else "")
-    reread()
-    with handed(session):
+    with closes_on_fault(session):
+        reread()
         store.continued(task["id"], session, command)
 
 

@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 (2026-12-30)
 
 - A task from the page goes only to an agent of the account that you selected. Before, the first agent in the new session took it, also on a different account. If `config.json` starts the wrong account, the page now says so.
 - A task from the page always reaches its agent. Before, an agent that started faster than the hub could stay without the task. If the hub cannot save the task, it closes the new session.
+- A task that you drop before its agent starts does not start any more.
 
 ## 0.7.1 (2026-12-30)
 

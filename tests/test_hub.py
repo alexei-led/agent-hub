@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode
@@ -987,17 +987,49 @@ def test_only_an_agent_of_its_account_takes_a_new_task(hub, store, agterm, first
     assert "Fix billing" in store.claim("conv-8", 40)
 
 
-def test_an_agent_waits_a_moment_for_the_task_of_its_new_session(store):
-    store.register(replace(LEAD, session="S30"))
-    read, write = os.pipe()
-    timer = threading.Timer(
-        0.2, lambda: Store(store.path).begin(replace(LEAD, session="S30"), "Fix it", "/w", "", False)
-    )
+@pytest.mark.parametrize("kind", ["claude", "pi"])
+@pytest.mark.parametrize("by", ["page", "agent"])
+def test_a_new_agent_waits_for_the_task_of_the_page_only(store, monkeypatch, tmp_path, kind, by):
+    hook_env(monkeypatch)
+    lead = replace(LEAD, kind=kind, account="personal")
+    store.register(lead)
+
+    def later():
+        with closing(Store(store.path)) as own:
+            if by == "page":
+                own.begin(lead, "Fix it", "/w", "", False)
+            else:
+                own.start(lead, "Fix it", "/w", [])  # in a turn that runs
+
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args: typed.append(args[2]) or "")
+    monkeypatch.setattr(hooks, "ARRIVES", 5)
+    timer = threading.Timer(0.3, later)
     timer.start()
-    hooks.task_comes(store, LEAD.conversation, write)
-    assert store.current(LEAD.conversation)
-    os.close(read)
-    os.close(write)
+    with (tmp_path / "out").open("w") as out:
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(hooks, "reader_gone", lambda _: False)
+        if kind == "pi":
+            hooks.pi(store, "listen", lead.conversation, "")
+        else:
+            event = {"session_id": lead.conversation, "hook_event_name": "SessionStart", "source": "startup"}
+            monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+            monkeypatch.setattr(sys, "stderr", out)
+            hooks.claude(store)
+    timer.join()
+    got = (tmp_path / "out").read_text() + "".join(typed)
+    assert ("Fix it" in got) == (by == "page")
+    assert store.current(lead.conversation)["busy"] == 1
+
+
+def test_a_dropped_task_does_not_start(store):
+    task = store.begin(Agent("claude", "S8", "", "", "work"), "Fix billing", "/w", "work", False)
+    store.dismiss(task)
+    lead = Agent("claude", "S8", "P8", "conv-8", "work")
+    store.register(lead)
+    assert not store.current("conv-8")
+    store.restore(task)
+    assert store.current("conv-8")["id"] == task
 
 
 def test_a_session_without_its_task_does_not_stay_open(hub, store, agterm, accounts, monkeypatch, tmp_path):
