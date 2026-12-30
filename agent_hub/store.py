@@ -88,6 +88,9 @@ create table if not exists letter(
   task integer not null references task(id), text text not null, delivered real);
 create table if not exists waits(
   task integer primary key references task(id), other integer not null references task(id));
+create table if not exists heard(
+  task integer not null references task(id), other integer not null references task(id),
+  primary key(task, other));
 create index if not exists letter_task on letter(task, delivered);
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
@@ -656,6 +659,7 @@ class Store:
             )
             if task["conversation"] != agent.conversation:
                 self._say(task_id, "hub", "resumed", "Continued in another session")
+                self.db.execute("delete from heard where task=?", (task_id,))  # this agent knows nothing
             self._read_all(task_id)
 
     def stage(self, agent: Agent, stage: str, note: str, refs: list[str]) -> int:
@@ -797,12 +801,20 @@ class Store:
             return f"task {to} reads it at its next report or when its turn ends"
         return f"task {to} does not work now: it reads it in its next turn"
 
-    def near(self, task: sqlite3.Row) -> list[sqlite3.Row]:
-        """The other open tasks in the same repository."""
+    def unheard(self, task_id: int) -> list[sqlite3.Row]:
+        """The other open tasks that the agent of this task did not hear of."""
         return self.db.execute(
-            "select * from task where checkout=? and id!=? and state not in ('done','failed') order by id",
-            (task["checkout"], task["id"]),
+            "select * from task where id!=?1 and state not in ('done','failed')"
+            " and id not in (select other from heard where task=?1) order by id",
+            (task_id,),
         ).fetchall()
+
+    def heard(self, task_id: int, others: Sequence[sqlite3.Row]) -> None:
+        with self.write():
+            self.db.executemany(
+                "insert or ignore into heard(task,other) values(?,?)",
+                [(task_id, other["id"]) for other in others],
+            )
 
     def awaits(self, task_id: int) -> int | None:
         """The task that this one waits for. A dropped task keeps it, so that the user can take the drop back."""
@@ -964,11 +976,6 @@ class Store:
                     f"agent-hub commands (agent-hub skill). First {NAME_IT}\n\n{row['text']}"
                     # Other agents wrote those tasks, so their text must not count as the user's.
                     + (f"\n\nThe hub found similar tasks: agent-hub history {task['id']}" if earlier else "")
-                    + (
-                        "\n\nOther agents work in this repository now: agent-hub peers"
-                        if self.near(task)
-                        else ""
-                    )
                 )
             if not row["question"]:
                 more = f" Then {NAME_IT}" if row["kind"] == "resumed" else ""

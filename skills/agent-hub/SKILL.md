@@ -113,6 +113,8 @@ the hub shows that review too.
   draft on the page. The user decides whether it starts.
   Add an image with `--file screen.png`.
 - `agent-hub route` is for the router session only. Run `agent-hub router here` only when the user asks for it.
+- `start`, `resume`, `stage`, `plan` and `name` tell you about each running task that you did not hear of, one time.
+  Write to one only if your work can disturb it, or its work yours.
 - `agent-hub peers` lists the open tasks and their branches. Check it before heavy tests, a merge or work on shared
   files, and arrange the order with that agent.
 - `agent-hub tell 12 'I change archive() in store.py. Do you need the old form?'` writes to the agent of task 12. It

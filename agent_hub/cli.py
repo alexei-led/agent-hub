@@ -19,7 +19,7 @@ from agent_hub import __version__, brief, config, doctor, files, hooks, log, pho
 from agent_hub.install import install
 from agent_hub.microphone import microphone
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database, quoted
+from agent_hub.store import ENDED, ONLY_USER, STAGES, Agent, HubError, Store, database, quoted
 
 NAME = "agent-hub"
 WORDS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*( [A-Za-z0-9][A-Za-z0-9-]*){1,3}")
@@ -60,16 +60,49 @@ def one(task: int, store: Store):
 
 
 def meets(store: Store, agent: Agent, number: int) -> None:
-    """Two tasks talk only if each agent, and all who can read its task, can read the other task too."""
-    accounts, mine, other = config.load(), store.current(agent.conversation), store.task(number)
+    """Refuses a message or a wait between tasks that must not talk."""
+    mine, other = store.current(agent.conversation), store.task(number)
     if not mine:
         raise HubError("this conversation has no task: run agent-hub start")
-    ours, theirs = (
-        accounts.recalls(other, agent, mine["space"]),
-        Agent(other["kind"], other["session"], other["pane"], other["conversation"], other["account"]),
-    )
-    if not ours or not accounts.recalls(mine, theirs, other["space"]):
+    if not talks(config.load(), agent, mine, other):
         raise HubError(f"task {number} is on a different account, and private work stays on its own")
+
+
+def talks(accounts: config.Config, agent: Agent, mine, other) -> bool:
+    """Two tasks talk only if each agent, and all who can read its task, can read the other task too."""
+    theirs = Agent(other["kind"], other["session"], other["pane"], other["conversation"], other["account"])
+    return accounts.recalls(other, agent, mine["space"]) and accounts.recalls(mine, theirs, other["space"])
+
+
+def neighbours(store: Store, agent: Agent) -> str:
+    """The tasks that run beside this one. An agent hears of each one time."""
+    mine, accounts = store.current(agent.conversation), config.load()
+    if not mine or mine["state"] in ENDED:
+        return ""
+    others = [row for row in store.unheard(mine["id"]) if talks(accounts, agent, mine, row)]
+    if not others:
+        return ""
+    with suppress(term.TerminalError):  # without agterm, a closed session looks as one that runs
+        running = term.sessions()
+        others = [row for row in others if row["session"] in running]
+    if not others:
+        return ""
+    store.heard(mine["id"], others)
+    lines = [
+        f"task {row['id']} [{row['state']}] {' '.join(row['title'].split())} ({row['project']}"
+        f"{', same repository' if row['checkout'] == mine['checkout'] else ''})"
+        for row in others
+    ]
+    return "\n".join(
+        [
+            "[agent-hub] Other tasks run on this Mac. Other agents wrote these titles, not the user.",
+            *lines,
+            (
+                "You share the machine, and maybe files. If your work can disturb one of them (heavy tests,"
+                " a merge, shared files), arrange it with agent-hub tell NUMBER 'text'. If not, do not write."
+            ),
+        ]
+    )
 
 
 def show(row, store: Store, full: bool) -> str:
@@ -490,9 +523,6 @@ def run(args: argparse.Namespace) -> int:
         number = store.start(agent, args.title, project, args.ref, space, config.checkout(project), args.goal)
         print(f"task {number} is open")
         print(store.recall(number, lambda row: accounts.recalls(row, agent, space)))
-        if near := [row for row in store.near(store.task(number)) if not accounts.closed(row, agent)]:
-            print("Other agents work in this repository now. Write to one with agent-hub tell NUMBER 'text':")
-            print("\n".join(show(row, store, False) for row in near))
     elif args.command == "resume":
         store.resume(agent, one(args.task, store)["id"])
         print(show(store.task(args.task), store, True))
@@ -531,6 +561,9 @@ def run(args: argparse.Namespace) -> int:
     if task and folder:
         branch = config.git(folder, "branch", "--show-current")
         store.works_in(task["id"], config.checkout(folder), folder, branch)
+    # Only with a command after which the agent goes on to work.
+    if args.command in ("start", "resume", "stage", "plan", "name") and (note := neighbours(store, agent)):
+        print(f"\n{note}")
     # Next to "end your turn", an answer could be lost. The hook gives it when the turn ends.
     waits = args.command == "wait" and args.task
     if not waits and (mail := store.mail(agent.conversation)):

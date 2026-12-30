@@ -70,6 +70,18 @@ flowchart TD
 
 The hook gives these texts with exit code 2 and never types them, because typed text counts as text of the user. Each line of another agent starts with `>`, so it cannot look like a line of the hub. The table `waits` holds which task waits for which. The hub refuses a circle.
 
+## A task hears of the other tasks
+
+```mermaid
+flowchart TD
+  report[start, resume, stage, plan or name] --> open[Other open tasks that are not in heard]
+  open --> check{May the two talk? Does the session run?}
+  check -->|yes| say[The command prints number, title and folder] --> db[(heard)]
+  check -->|no| later[Examined again at the next report]
+```
+
+The hub does not push this and wakes no agent. A task that another session continues hears of all again.
+
 ## A session that already runs gets a task
 
 The page lists each agterm session with Claude Code or Pi in its main pane that has no task and no parent session. The page types your answer to such a session. "Track this session" types one request, in the same way as an answer. The agent then runs `agent-hub start`, because only the agent knows its work. The hub does not write the task itself.
@@ -231,6 +243,7 @@ erDiagram
   PANE ||--o| TASK : "shows, by conversation"
   TASK ||--o{ LETTER : "sends and gets"
   TASK ||--o| WAITS : "waits for a task"
+  TASK ||--o{ HEARD : "heard of"
   DRAFT {
     text text "until the user starts it"
     text author "an agent, or empty for the user"
@@ -278,6 +291,9 @@ erDiagram
   }
   WAITS {
     int other "wakes the task when it ends or writes"
+  }
+  HEARD {
+    int other "a task that the agent heard of"
   }
   PLACE {
     text folder
