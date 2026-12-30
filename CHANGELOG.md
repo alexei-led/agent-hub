@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 (2026-12-30)
 
 - On an iPhone, "Show terminal" says which session to open in the list of agterm. Before, nothing seemed to happen, because the button selects the session only on the Mac.
 
