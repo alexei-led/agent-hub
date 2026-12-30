@@ -9,7 +9,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +18,7 @@ from typing import Any
 from agent_hub import brief, log
 
 AUTOPILOT = 10  # seconds the user has to take the question over
+SHOWN, ROUTED = 600, 86400  # seconds: how long the page gets an answer of the router, and the hub keeps it
 # Why autopilot must leave a question to the user. An agent has to name one, or autopilot would never decide.
 ONLY_USER = {
     "deletion": "data is lost for good. A merged branch or a clean worktree is not",
@@ -67,8 +68,11 @@ create table if not exists place(
   task integer not null references task(id), checkout text not null, folder text not null, branch text not null,
   primary key(task, folder, branch));
 create table if not exists draft(
-  id integer primary key, at real not null, text text not null, project text not null, space text not null,
-  author text not null);
+  id integer primary key autoincrement, at real not null, text text not null, project text not null, space text not null,
+  author text not null, files text not null default '[]');
+create table if not exists route(
+  id integer primary key autoincrement, at real not null, account text not null, session text not null,
+  task integer, project text not null default '', question text not null default '', answered real);
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
 create index if not exists task_conversation on task(conversation, id);
@@ -302,26 +306,93 @@ class Store:
     def drafts(self) -> list[sqlite3.Row]:
         return self.db.execute("select * from draft order by id desc").fetchall()
 
-    def add_draft(self, text: str, project: str, space: str, author: str) -> int:
+    def add_draft(
+        self, text: str, project: str = "", space: str = "", author: str = "", files: Sequence[str] = ()
+    ) -> int:
         """author is the agent that wrote it, or empty for the user: Start makes the text the user's words."""
-        if not text.strip():
+        if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
             cursor = self.db.execute(
-                "insert into draft(at,text,project,space,author) values(?,?,?,?,?)",
-                (time.time(), text.strip(), project, space, author),
+                "insert into draft(at,text,project,space,author,files) values(?,?,?,?,?,?)",
+                (time.time(), text.strip(), project, space, author, json.dumps(list(files))),
             )
             return int(cursor.lastrowid or 0)
 
-    def edit_draft(self, number: int, text: str) -> None:
-        """An empty text deletes it."""
+    def draft(self, number: int) -> sqlite3.Row:
+        row = self.db.execute("select * from draft where id=?", (number,)).fetchone()
+        if not row:
+            raise HubError("this draft is gone")
+        return row
+
+    def edit_draft(self, number: int, text: str, files: Sequence[str], seen: Sequence[str]) -> list[str]:
+        """Returns the files that the user removed. seen: another page can add a file that this one does not know."""
+        if not text.strip() and not files:
+            raise HubError("the draft is empty")
         with self.write():
-            if text.strip():
-                found = self.db.execute("update draft set text=? where id=?", (text.strip(), number))
+            old = json.loads(self.draft(number)["files"])
+            kept = [name for name in files if name in old or name not in seen]
+            kept += [name for name in old if name not in seen and name not in files]
+            self.db.execute(
+                "update draft set text=?, files=? where id=?", (text.strip(), json.dumps(kept), number)
+            )
+            return [name for name in old if name not in kept]
+
+    def drop_draft(self, number: int) -> list[str]:
+        """Returns its files: a task can still use them."""
+        with self.write():
+            row = self.draft(number)
+            self.db.execute("delete from draft where id=?", (number,))
+            return json.loads(row["files"])
+
+    def use_draft(self, number: int, files: Sequence[str], seen: Sequence[str]) -> list[str]:
+        """A task has its text and these files now. A file that the page did not know stays in the draft.
+
+        Returns the files that the user removed.
+        """
+        with self.write():
+            row = self.db.execute("select files from draft where id=?", (number,)).fetchone()
+            old = json.loads(row["files"]) if row else []
+            if new := [name for name in old if name not in seen and name not in files]:
+                self.db.execute("update draft set text='', files=? where id=?", (json.dumps(new), number))
             else:
-                found = self.db.execute("delete from draft where id=?", (number,))
+                self.db.execute("delete from draft where id=?", (number,))
+            return [name for name in old if name in seen and name not in files]
+
+    # The router
+
+    def ask_router(self, account: str, session: str) -> int:
+        with self.write():
+            self.db.execute("delete from route where at<?", (time.time() - ROUTED,))
+            cursor = self.db.execute(
+                "insert into route(at,account,session) values(?,?,?)", (time.time(), account, session)
+            )
+            return int(cursor.lastrowid or 0)
+
+    def forget_route(self, number: int) -> None:
+        with self.write():
+            self.db.execute("delete from route where id=?", (number,))
+
+    def routed(self, number: int, session: str, task: int | None, project: str, question: str) -> str:
+        """The answer of the router. Only the session that got the input can give it, one time. Returns the account."""
+        with self.write():
+            found = self.db.execute(
+                "update route set task=?, project=?, question=?, answered=?"
+                " where id=? and session=? and answered is null",
+                (task, project, question.strip(), time.time(), number, session),
+            )
             if not found.rowcount:
-                raise HubError("this draft is gone")
+                raise HubError(f"input {number} is not open for this session")
+            self._note("route.answered", why="task" if task else "ask" if question else "new")
+            return self.db.execute("select account from route where id=?", (number,)).fetchone()["account"]
+
+    def routes(self) -> list[sqlite3.Row]:
+        """The answers that the page can still show."""
+        return self.db.execute(
+            "select r.id, r.task, r.project, r.question, t.title, t.state from route r"
+            " left join task t on t.id=r.task where r.answered>?",
+            (time.time() - SHOWN,),
+        ).fetchall()
 
     def resume(self, agent: Agent, task_id: int) -> None:
         with self.write():
@@ -426,7 +497,7 @@ class Store:
     def prompted(self, conversation: str, source: str = "user") -> None:
         """The user typed in the terminal, so an open question got its answer there.
 
-        source is hub when the hub typed this, for the log.
+        source is hub when the hub typed this. An answer closed its question before, thus an open one is newer.
         """
         with self.write():
             task = self.current(conversation)
@@ -434,7 +505,7 @@ class Store:
                 return
             self._note("turn.started", task=task["id"], why=source)
             self._set(task["id"], busy=1, nudged=0)
-            if task["question"]:
+            if task["question"] and source not in ("hub", "autopilot"):
                 self._note("answer.given", task=task["id"], q=task["question"], why="terminal")
                 self._set(task["id"], state="working", question=None)
                 self._say(task["id"], "hub", "note", "Answered in the terminal")

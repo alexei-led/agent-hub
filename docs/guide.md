@@ -46,7 +46,7 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 | `d` | Show finished tasks |
 | `?` | Show all keys |
 
-You can undo an answer for 3 seconds. To speak a text, use the dictation of the Mac or the iPhone.
+You can undo an answer for 3 seconds. To speak a text, use the dictation of the Mac or the iPhone, or [a voice note](#voice-notes).
 
 ### The page on an iPhone
 
@@ -108,6 +108,89 @@ When you stop to write, the window shows a maximum of three tasks with similar w
 The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
 
 `agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. "Drafts" in the list shows them, and also which agent wrote one. Push a draft to read and correct it in the window. Nothing starts until you push "Start".
+
+### Images and voice notes
+
+```mermaid
+flowchart LR
+  image[Image]:::ext --> hub[Window for<br/>a new task]:::core
+  sound[Voice note]:::ext --> words[Speech to text<br/>on this Mac]:::core --> hub
+  hub -->|you correct the text<br/>and push Start| agent[The agent gets the text<br/>and opens the images]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+To add an image or a sound to a new task, do one of these:
+
+- Drag the file to the page. This operates on the Mac.
+- Push "Paste from the Mac", or `Cmd+V`. The hub reads one image from the clipboard of the Mac, and only at that moment.
+- Send it [from the iPhone](#voice-notes-and-images-from-an-iphone).
+- Type `agent-hub new 'Fix this page' --file screen.png`.
+
+The hub knows PNG, JPEG, GIF, WebP and HEIC images, and M4A, WAV, MP3, CAF and AIFF sounds, up to 25 MB. It changes HEIC to JPEG. The files are in `~/.local/state/agent-hub/files`, and only your user can read them. A file that is older than 90 days goes when you add a new one.
+
+Claude Code can open the images because `agent-hub install` permits it to read this folder, and only this one.
+
+### Voice notes
+
+The hub changes a voice note into text on this Mac. No sound goes to a server. Install this one time. It needs [Node.js](https://nodejs.org) and downloads 36 MB:
+
+```sh
+brew install node
+agent-hub voice --install
+```
+
+It uses [tinyasr](https://github.com/dkaraush/tinyasr), which knows Russian, English and Ukrainian. It is fast, but it makes mistakes in names and in English terms in a Russian sentence. Read the text before you push "Start". The agent also knows that you spoke the text.
+
+If the hub cannot read the sound, the voice note stays in the draft and you can listen to it.
+
+Two keys in `config.json` change this:
+
+```json
+{
+  "voice": {
+    "terms": ["worktree", "agterm", "Kubernetes"],
+    "command": "my-transcriber --language ru"
+  }
+}
+```
+
+- `terms` has the words that you use frequently. It replaces the list of the hub. Some 20 terms are a good number.
+- `command` selects a different program. The hub adds the path of the sound at the end and reads the text from stdout. `terms` then has no effect.
+
+`agent-hub voice FILE` prints the text of a sound. The page has no button to record, because agterm does not give its pages the microphone.
+
+### Voice notes and images from an iPhone
+
+agterm on the iPhone cannot give a file to the page. A shortcut sends it through SSH and makes a draft.
+
+```mermaid
+flowchart LR
+  shortcut[Shortcut on<br/>the iPhone]:::ext -->|SSH, a key that can<br/>only add drafts| add[agent-hub add]:::core --> draft[Draft on<br/>the page]:::core
+
+  classDef core fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext  fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+```
+
+First, [let the iPhone reach the Mac](#the-page-on-an-iphone). Then make a shortcut in the application Shortcuts:
+
+1. Add the action "Record Audio". For images, add "Select Photos" or "Receive Images from Share Sheet" instead.
+2. Add the action "Run Script Over SSH". Host: the Tailscale name of the Mac. Port: 22. User: your user name on the Mac. Authentication: SSH Key. Input: the result of step 1. Script: `agent-hub add`.
+3. Push the SSH key in this action and copy the public key.
+4. On the Mac, type `agent-hub phone --key 'ssh-ed25519 AAAA…'` with this key.
+5. Add the action "Show Notification" with the result of the script. It shows the text that the hub understood.
+6. Put the shortcut on the Home Screen or on the Action button.
+
+`agent-hub phone --key` adds one line to `~/.ssh/authorized_keys`. The key can then do only one thing on this Mac: put a draft on the page. It cannot open a terminal, start a task or read one. All shortcuts of the iPhone use the same key. To stop it, delete the line `agent-hub-iphone`.
+
+### A text for a task that exists
+
+A new text is frequently a part of a task that runs or is done. Push "Add" next to a similar task to send your text there, with its images. If the session of the task is closed, the hub starts it again. A task that asks you something first needs your answer.
+
+[The router](#the-router) can find the task for you.
+
+### Start the task
 
 The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft. In an open list, `Esc` closes only the list.
 
@@ -230,6 +313,49 @@ An agent can leave a question to you, but it must give one of these reasons. The
 
 The hub cannot make sure that an agent marks each such question. Permission prompts always wait for you.
 
+## The router
+
+The router is an agent that reads your text and finds the task to which it belongs. It is not necessary: without it, you select the place.
+
+```mermaid
+flowchart LR
+  you[You push<br/>Ask the router]:::up --> router[Router session<br/>in agterm]:::ext
+  router -->|a part of a task| add[Add to this task]:::up
+  router -->|new work| start[Start]:::up
+  router -->|not clear| ask[One question]:::up
+  add --> agent[The agent gets<br/>your own words]:::core
+  start --> agent
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+The router only proposes. Nothing goes to an agent until you push a button, and the agent gets your text, not the words of the router.
+
+1. Add the command of the router to `config.json`, for each account that needs one. A fast setting is sufficient:
+
+   ```json
+   {
+     "router": {
+       "personal": {
+         "command": "claude --model opus --effort low",
+         "continue": "claude --continue --model opus --effort low"
+       }
+     }
+   }
+   ```
+
+2. Push "Start the router" in the window for a new task, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
+3. Write a text and push "Ask the router".
+
+The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
+
+- **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. Correct the router with words, and it writes down what it learned. The key `folder` in `config.json` selects a different folder.
+- **Its agent** can be Claude Code or Pi. To use a session that already runs, tell its agent to run `agent-hub router here`. The agent must be on the same account. It then reads the rules and the memory in this folder.
+- **Its session** is known by a mark, the context `agent-hub router: ACCOUNT`, which agterm keeps. The name and the position of the session are not important.
+- **A private account** needs its own router. The router and the tasks of a different account do not get a text for a repository of the private account, and no draft that an agent of the private account wrote.
+
 ## Something is wrong
 
 The hub keeps a log of what it did. From this log, an agent can find a fault of the hub and correct it.
@@ -273,13 +399,16 @@ The agents use most commands. You use these:
 |---|---|
 | `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
 | `agent-hub new 'Fix the export'` | Puts a draft of a task on the page |
+| `agent-hub new --file screen.png` | Puts an image or a voice note in a draft |
+| `agent-hub voice FILE` | Prints the text of a sound. `--install` gets speech to text |
+| `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router, `--account` selects the account |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |
 | `agent-hub trace 12` | Shows where the way of an answer stops |
 | `agent-hub doctor` | Shows what is not as it must be |
-| `agent-hub phone` | Shows if a paired iPhone can open the page. `--allow` corrects the SSH server |
+| `agent-hub phone` | Shows if a paired iPhone can open the page. `--allow` corrects the SSH server, `--key` lets a shortcut add drafts |
 
 ## Accounts and routers
 
@@ -333,8 +462,10 @@ An agent on your work account can do a personal task. The page then shows the ta
 | `private` | Agents on other accounts cannot read or start these tasks |
 | `projects` | Folders with repositories. You can start a task in each repository. |
 | `launch` | Command for `agent account router`. `*` is the name of the router profile |
+| `voice` | [Words and program](#voice-notes) for speech to text |
+| `router` | [The router](#the-router) of each account: `command`, `continue` and `folder` |
 
-The hub gets the router profile from the agent:
+A router profile selects the models of an agent. It has no relation to [the router](#the-router) of the hub. The hub gets the profile from the agent:
 
 | Agent | Router | Profile |
 |---|---|---|
@@ -354,8 +485,11 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | "The question changed" | The agent asked a new question | Read the new question and answer it. |
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
 | On the iPhone, the terminals operate but the page does not open | The SSH server refuses to forward to localhost | Type `agent-hub phone`, then `agent-hub phone --allow`. |
+| The agent asks if it can read an image | The installation is older than version 0.6 | Type `agent-hub install`. |
+| "speech to text is not installed" | It is a separate download | Type `agent-hub voice --install`. |
+| "the terminal of the router has a draft or a dialog" | The hub does not type over your text | Look at the terminal of the router, then ask again. |
 | A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
 
 For a different problem, type `agent-hub doctor`.
 
-Data is in `~/.local/state/agent-hub`: the database `hub.db`, the log and the kept screens. Only your user can read these files.
+Data is in `~/.local/state/agent-hub`: the database `hub.db`, the images and voice notes, the log and the kept screens. Only your user can read these files.

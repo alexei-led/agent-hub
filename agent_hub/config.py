@@ -27,6 +27,8 @@ class Config:
     accounts: dict[str, dict[str, Any]] = field(default_factory=dict)
     launch: dict[str, str] = field(default_factory=dict)
     projects: list[str] = field(default_factory=list)
+    router: dict[str, dict[str, Any]] = field(default_factory=dict)
+    voice: dict[str, Any] = field(default_factory=dict)
 
     def folders(self, kind: str) -> dict[str, Path]:
         return {
@@ -71,12 +73,25 @@ class Config:
             git.parent for root in roots for git in [root / ".git", *root.glob("*/.git")] if git.exists()
         )
 
+    def names(self) -> dict[str, Path]:
+        """The repositories by the names on the page. The one nearest to the root has the short name."""
+        found: dict[str, Path] = {}
+        for path in sorted(self.folders_with_code(), key=lambda path: len(path.parts)):
+            found["/".join(path.parts[-3:]) if path.name in found else path.name] = path
+        return found
+
     def closed(self, task: Mapping[str, Any] | sqlite3.Row, agent: Agent) -> bool:
         """What an agent reads goes to its account's model; a private account's tasks stay on that account."""
         return (
             self.private(task["space"])
             and agent.account != task["space"]
             and (not agent.conversation or agent.conversation != task["conversation"])
+        )
+
+    def recalls(self, earlier: sqlite3.Row, agent: Agent, space: str) -> bool:
+        """The titles of earlier tasks stay in the new task, so all its readers must be able to read those tasks."""
+        return not self.closed(earlier, agent) and (
+            earlier["space"] == space or not self.private(earlier["space"])
         )
 
     def launcher(self, kind: str, account: str, router: str) -> str | None:
@@ -165,6 +180,20 @@ def load() -> Config:
             isinstance(command, str) for command in launch.values()
         ):
             raise ValueError("accounts holds objects and launch holds commands")
+        router, voice = raw.get("router", {}), raw.get("voice", {})
+        if not all(
+            isinstance(one, dict)
+            and "command" in one
+            and all(isinstance(one.get(key, ""), str) for key in ("command", "continue", "folder"))
+            for one in router.values()
+        ):
+            raise ValueError("router holds texts for each account: command, continue and folder")
+        if (
+            not isinstance(voice.get("command", ""), str)
+            or not isinstance(voice.get("terms", []), list)
+            or not all(isinstance(term, str) for term in voice.get("terms", []))
+        ):
+            raise ValueError("voice holds a command and a list of terms")
         for rules in accounts.values():
             for owner in rules.get("owners", []):
                 re.compile(owner)
@@ -172,4 +201,4 @@ def load() -> Config:
         return Config()
     except (OSError, ValueError, AttributeError, TypeError, re.error) as error:
         raise HubError(f"cannot use {path}: {error}") from error
-    return Config(accounts, launch, projects)
+    return Config(accounts, launch, projects, router, voice)

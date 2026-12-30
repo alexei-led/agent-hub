@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agent_hub import term
+from agent_hub import log, term
 from agent_hub.store import HubError
 
 SSHD, CONFIG = "/usr/sbin/sshd", "/etc/ssh/sshd_config"
@@ -26,6 +26,8 @@ TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 LISTENER = re.compile(r"^\s*(\d+) sshd: (/.+?) \[listener\]", re.MULTILINE)
 PAGES = ("localhost:*", "127.0.0.1:*", "[::1]:*")
 MARK = "# agent-hub phone: a paired iPhone can open the localhost pages of this Mac"
+
+KEY = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-[\w-]+) [A-Za-z0-9+/]+={0,3}")
 
 Policy = dict[str, list[str]]
 
@@ -165,6 +167,26 @@ def allow(found: Server) -> None:
         for step in steps:
             if subprocess.run(["sudo", *step], check=False).returncode:
                 raise HubError(f"this did not succeed: sudo {shlex.join(step)}")
+
+
+def admit(text: str, launcher: Path) -> int:
+    """Lets a shortcut of the iPhone in, for one command. sshd then ignores what the shortcut wants to run."""
+    key = KEY.match(text.strip())
+    if not key:
+        raise HubError("this is not a public SSH key: it starts with ssh-ed25519, ssh-rsa or ecdsa-sha2")
+    names = policy(server().argv).get("authorizedkeysfile", [".ssh/authorized_keys"])
+    path = Path.home() / names[0].replace("%h", str(Path.home())).replace("%u", getpass.getuser())
+    old = path.read_text() if path.exists() else ""
+    if key[0] in old:
+        raise HubError(f"{path} has this key already: remove its line first")
+    path.parent.mkdir(exist_ok=True, mode=0o700)
+    command = shlex.join([str(launcher), "add"])
+    line = f'restrict,command="{command}" {key[0]} agent-hub-iphone\n'
+    log.append(path, ("" if not old or old.endswith("\n") else "\n") + line)
+    print(
+        f"This key can only put drafts on the page. To stop it, remove the line agent-hub-iphone in {path}."
+    )
+    return 0
 
 
 def report(change: bool) -> int:

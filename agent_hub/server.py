@@ -7,7 +7,6 @@ import json
 import os
 import re
 import select
-import shlex
 import shutil
 import sqlite3
 import string
@@ -24,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from agent_hub import __version__, brief, config, doctor, log, term
+from agent_hub import __version__, brief, config, doctor, files, log, router, term, voice
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
@@ -43,7 +42,7 @@ LOOK, EVENTS_AGE = 0.05, 5
 QUIET = {"session.selected", "pane.focused", "progress", "message", "notify", "opener.run"}
 STREAMS, PING = 8, 3
 # Actions that drive agterm. Only one runs at a time, so that two clicks do not start two sessions.
-TERMINAL = ("begin", "track", "say", "continue", "close", "shut")
+TERMINAL = ("begin", "add", "track", "say", "continue", "close", "shut", "route", "router")
 HOLD, START = 4, 25
 TRACK = (
     f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
@@ -158,10 +157,12 @@ class View:
             tasks = [self._task(row, sessions, accounts, trouble) for row in self.store.tasks(time.time())]
             tasks += [self._task(row, sessions, accounts, trouble) for row in self.store.results()]
             taken = {task["session"] for task in tasks}
+            routers = {key for keys in router.marked(sessions).values() for key in keys}
             others = [
                 self._other(node, accounts)
                 for key, node in sessions.items()
                 if key not in taken
+                and key not in routers
                 and key != OWN
                 and (
                     node.get("status") == "blocked"
@@ -171,7 +172,9 @@ class View:
             ]
             return {
                 "now": tasks,
-                "drafts": [dict(row) for row in self.store.drafts()],
+                "drafts": [{**dict(row), "files": json.loads(row["files"])} for row in self.store.drafts()],
+                "routes": [dict(row) for row in self.store.routes()],
+                "router": router.state(accounts, sessions),
                 "sessions": others,
                 "trouble": trouble,
                 "spaces": list(accounts.accounts),
@@ -530,24 +533,6 @@ def session_name(text: str, repository: str) -> str:
     return textwrap.shorten(" ".join(words), 32, placeholder="", break_on_hyphens=False)
 
 
-def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
-    """workspace is an id. name is a workspace that agterm creates when it does not exist."""
-    # Launchers can be functions of an interactive zsh.
-    return term.ctl(
-        "session",
-        "new",
-        "--no-select",
-        "--name",
-        title,
-        "--cwd",
-        folder,
-        *(["--workspace", workspace] if workspace else []),
-        *([f"--workspace-name={name}", "--create-workspace"] if name else []),
-        "--command",
-        shlex.join(["/bin/zsh", "-lic", command]),
-    ).strip()
-
-
 def workspaces() -> tuple[dict[str, str], list[str]]:
     """The workspace of each repository that has a session, and the names of all workspaces with sessions."""
     nodes = [node for node in term.sessions().values() if node["workspace"]]
@@ -565,8 +550,7 @@ def where(accounts: config.Config) -> dict[str, Any]:
         used, names = workspaces()
     except term.TerminalError:
         used, names = {}, []
-    for path in sorted(accounts.folders_with_code(), key=lambda path: len(path.parts)):
-        name = path.name if path.name not in projects else "/".join(path.parts[-3:])
+    for name, path in accounts.names().items():
         projects[name] = {
             "path": str(path),
             "name": name,
@@ -610,25 +594,74 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     owners = {path: accounts.owner(path, []) for path in folders}
     command = launch_command(accounts, body["launch"], owners)
     kind, account, *router = body["launch"].split(" ", 2)
+    theirs = reserved(store, accounts, body)
+    helpers = str(body.get("workers") or "").split(" ")[1:2] if body.get("team") else []
+    if any(theirs - {name} for name in (account, *helpers)):
+        raise HubError(f"this text is {min(theirs)}: start only agents of that account")
+    told = files.told(body.get("files") or [])  # before a session opens: a file can be gone
     team = TEAM if body.get("team") else ""
     if team and (workers := body.get("workers")):
         team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
-    elif team and any(map(accounts.private, owners.values())):
+    elif team and theirs:
         team += LIMIT.format(account=account)
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
-    session = open_session(command, session_name(text, folder), folder, "", name)
+    session = term.open_session(command, session_name(text, folder), folder, "", name)
     reread()
     agent = Agent(kind, session, "", "", account, "".join(router))
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
+    more += [told] if told else []
     more += [team] if team else []
-    # One private repository makes the task private: other accounts must not read it.
-    space = next(filter(accounts.private, owners.values()), owners[folder]) or account
+    # One private repository, or a private agent that wrote the draft, makes the task private.
+    space = min(theirs, default=owners[folder]) or account
     goal = str(body.get("goal") or "")
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
         store.works_in(task, config.checkout(path), path, "")
-    store.recall(task, lambda row: not accounts.closed(row, agent))
+    store.recall(task, lambda row: accounts.recalls(row, agent, space))
     return task
+
+
+def reserved(store: Store, accounts: config.Config, body: dict[str, Any]) -> set[str]:
+    """The private accounts whose work is in a text: by its repositories, and by the agent that wrote the draft."""
+    paths = [str(path) for path in (body.get("project"), *(body.get("also") or [])) if path]
+    spaces = {accounts.owner(path, []) for path in paths}
+    if body.get("draft"):
+        spaces.add(store.draft(int(body["draft"]))["space"])
+    return set(filter(accounts.private, spaces))
+
+
+def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
+    """The text goes to a task that exists. A closed session starts again, and its agent then reads the text there."""
+    task, text = store.task(int(body["task"])), str(body["text"]).strip()
+    if not text:
+        raise HubError("say what to do")
+    theirs = reserved(store, config.load(), body)
+    if theirs - {task["account"]} or theirs - {task["space"]}:  # the space says who can read the task
+        raise HubError(
+            f"this text is {min(theirs)}, and the task is not: agents of other accounts can read it"
+        )
+    if task["question"]:
+        raise HubError("this task asks you something: open it and answer first")
+    text = "\n\n".join(filter(None, [text, files.told(body.get("files") or [])]))
+    if node := term.sessions().get(task["session"]):
+        mine = store.current(task["conversation"]) if task["conversation"] else None
+        if mine and mine["id"] != task["id"]:
+            raise HubError(f"the agent of this task works on task {mine['id']} now: add the text there")
+        lives = store.agent_in(task["pane"])
+        known = lives and lives.conversation == task["conversation"] and term.agent(node) == task["kind"]
+        if task["conversation"] and not known:
+            raise HubError("the agent of this task cannot take messages: look at its terminal")
+    else:
+        proceed(store, task, reread)
+    store.answer(task["id"], None, text)
+    return task["id"]
+
+
+def used(store: Store, body: dict[str, Any]) -> None:
+    """An agent has the text and the files now. What the user removed from the draft goes."""
+    names, seen = body.get("files") or [], body.get("seen") or []
+    if body.get("draft"):
+        files.drop(store.use_draft(int(body["draft"]), names, seen))
 
 
 def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
@@ -666,7 +699,7 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
     name = session_name(task["title"], task["checkout"])
-    session = open_session(command, name, folder, task["workspace"] if known else "")
+    session = term.open_session(command, name, folder, task["workspace"] if known else "")
     reread()
     store.continued(task["id"], session, command)
 
@@ -732,11 +765,31 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
         task = begin(store, body, reread)
-        if body.get("draft"):
-            store.edit_draft(int(body["draft"]), "")
+        used(store, body)
+        return {"task": task}
+    elif name == "add":
+        task = add(store, body, reread)
+        used(store, body)
         return {"task": task}
     elif name == "draft":
-        store.edit_draft(int(body["draft"]), str(body["text"]))
+        if body.get("delete"):
+            files.drop(store.drop_draft(int(body["draft"])))
+        else:
+            names, seen = body.get("files") or [], body.get("seen") or []
+            files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
+    elif name == "forget":
+        files.drop([str(body["file"])])
+    elif name == "paste":
+        return {"file": files.paste()}
+    elif name == "route":
+        accounts, account = config.load(), str(body["account"])
+        if other := reserved(store, accounts, body) - {account}:
+            raise HubError(f"the router of {account} must not read the work of {min(other)}")
+        images = sum(not files.sound(file) for file in body.get("files") or [])
+        text, selected = str(body["text"]).strip(), str(body.get("selected") or "")
+        return {"input": router.ask(store, accounts, account, text, selected, images)}
+    elif name == "router":
+        return {"session": router.start(config.load(), str(body["account"]))}
     elif name == "track":
         type_in(store, str(body["session"]), TRACK, new=True)
     elif name == "say":
@@ -780,6 +833,17 @@ def number(asked: Any) -> int:
     """The task that a request is about, for the log. The request can be anything."""
     task = asked.get("task") if isinstance(asked, dict) else 0
     return task if isinstance(task, int) else 0
+
+
+def receive(data: bytes) -> dict[str, Any]:
+    """A file that the user put on the page. A sound becomes text, and stays if that fails."""
+    name = files.keep(data)
+    if not files.sound(name):
+        return {"file": name}
+    try:
+        return {"file": name, "text": voice.text(files.find(name))}
+    except HubError as error:
+        return {"file": name, "fault": str(error)}
 
 
 def page_said(body: dict[str, Any]) -> None:
@@ -873,6 +937,31 @@ def server(store: Store, port: int = PORT) -> Hub:
             finally:
                 view.streams.release()
 
+        def _file(self, name: str) -> None:
+            # An image of another site sends no Origin.
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self._json(403, {"error": "not from the hub page"})
+            try:
+                data = files.find(name).read_bytes()
+            except (HubError, OSError):
+                return self._json(404, {"error": "this file is gone"})
+            kind = {**files.IMAGES, **files.SOUNDS}[name.rpartition(".")[2]]
+            self._reply(200, data, kind, Cross_Origin_Resource_Policy="same-origin")
+
+        def _receive(self, size: int) -> None:
+            # A form on another site cannot send this content type without asking first.
+            if not self._local() or self.headers.get("Content-Type") != "application/octet-stream":
+                self.close_connection = True
+                return self._json(403, {"error": "not from the hub page"})
+            if size > files.MOST:
+                self.close_connection = True  # the rest of the file is not read
+                return self._json(413, {"error": f"the file is larger than {files.MOST >> 20} MB"})
+            try:
+                return self._json(200, receive(self.rfile.read(size)))
+            except (HubError, OSError) as error:
+                log.failed("action.refused", error, call="file")
+                self._json(409, {"error": str(error)})
+
         def do_GET(self) -> None:
             if not self._local():
                 return self._json(403, {"error": "not from this Mac"})
@@ -884,11 +973,13 @@ def server(store: Store, port: int = PORT) -> Hub:
                     (PAGE / name).read_bytes(),
                     f"{kind}; charset=utf-8",
                     Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; "
-                    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+                    "script-src 'self'; connect-src 'self'; img-src 'self'; media-src blob:; frame-ancestors 'none'",
                 )
             if self.path == "/api/events":
                 return self._stream()
             address = urlsplit(self.path)
+            if address.path == "/api/file":
+                return self._file(parse_qs(address.query).get("name", [""])[0])
             try:
                 if address.path == "/api/version":  # also when an update deleted the files of the page
                     value: Any = {"agent-hub": version}
@@ -916,10 +1007,16 @@ def server(store: Store, port: int = PORT) -> Hub:
 
         def do_POST(self) -> None:
             size = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(min(size, 1 << 20))
+            if self.path == "/api/file":
+                return self._receive(size)
             # A form on another site cannot send this content type without asking first.
             if not self._local() or self.headers.get("Content-Type") != "application/json":
+                self.close_connection = True  # what is not read here would count as the next request
                 return self._json(403, {"error": "not from the hub page"})
+            if size > 1 << 20:
+                self.close_connection = True
+                return self._json(413, {"error": "the text is longer than 1 MB"})
+            body = self.rfile.read(size)
             name = self.path.removeprefix("/api/")
             started, asked = time.time(), {}
             try:

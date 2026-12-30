@@ -110,6 +110,8 @@ the hub shows that review too.
 
 - Work that you find and that does not belong to your task: `agent-hub new 'Fix the flaky export test: …'` puts a
   draft on the page. The user decides whether it starts.
+  Add an image with `--file screen.png`.
+- `agent-hub route` is for the router session only. Run `agent-hub router here` only when the user asks for it.
 - `agent-hub peers` lists the open tasks. Check it before heavy tests, a merge or work on shared files, and
   arrange the order with that agent directly.
 - `start` and a task from the page can name earlier tasks with similar words. Read the titles. If one is

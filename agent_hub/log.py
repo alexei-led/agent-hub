@@ -11,6 +11,7 @@ import os
 import re
 import time
 import traceback
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -110,5 +111,6 @@ def append(path: Path, text: str) -> None:
 
 def prune(folder: Path, days: int) -> None:
     for path in folder.glob("*"):
-        if time.time() - path.stat().st_mtime > days * 86400:
-            path.unlink()
+        with suppress(OSError):  # a different process can be faster
+            if time.time() - path.stat().st_mtime > days * 86400:
+                path.unlink()

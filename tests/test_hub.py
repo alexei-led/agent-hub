@@ -9,16 +9,32 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
 
-from agent_hub import __version__, brief, cli, config, doctor, hooks, log, phone, term, trace
+from agent_hub import (
+    __version__,
+    brief,
+    cli,
+    config,
+    doctor,
+    files,
+    hooks,
+    log,
+    phone,
+    router,
+    term,
+    trace,
+    voice,
+)
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.server import Hub, View, server, session_name
-from agent_hub.store import Agent, HubError, Store
+from agent_hub.store import Agent, HubError, Store, database
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
 LEAD = Agent("claude", "S1", "P1", "conv-1")
@@ -105,6 +121,24 @@ def test_an_answer_counts_only_for_the_open_question_the_user_saw(store, task, m
         with pytest.raises(HubError, match="question changed"):
             store.answer(task, seen, "Yes")
     assert bool([m for m in store.messages(task) if m["author"] == "user"]) is accepted
+
+
+def test_an_older_message_does_not_close_a_newer_question(store, task):
+    store.answer(task, None, "Also the CSV")
+    question = ask(store, task)
+    store.prompted("conv-1", "hub")
+    assert store.task(task)["question"] == question
+    store.prompted("conv-1")
+    assert not store.task(task)["question"]
+
+
+def test_a_task_shows_no_titles_that_its_readers_must_not_read(store, accounts):
+    secret = store.start(WORKER, "Invoice export retry", "/work/app", [], "work")
+    other = replace(WORKER, conversation="conv-6", pane="P6")
+    mine = store.start(other, "Invoice export retry again", "/me/app", [], "personal")
+    for space, shown in (("personal", False), ("work", True)):
+        said = store.recall(mine, lambda row, space=space: config.load().recalls(row, WORKER, space))
+        assert (f"- {secret} " in said) is shown
 
 
 def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
@@ -549,7 +583,7 @@ def hub(running):
         link.request(
             method,
             path,
-            json.dumps(body) if body is not None else None,
+            body if isinstance(body, bytes) else json.dumps(body) if body is not None else None,
             {**base, **{k.replace("_", "-"): v for k, v in headers.items()}},
         )
         reply = link.getresponse()
@@ -990,9 +1024,285 @@ def test_a_draft_waits_on_the_page_until_the_user_starts_it(hub, store, accounts
     assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # the draft stays
     assert hub("POST", "/api/draft", {"draft": 1, "text": "Fix billing now"})[0] == 200
     assert hub("POST", "/api/begin", {**order, "launch": "claude work"})[0] == 200
-    assert hub("POST", "/api/draft", {"draft": 2, "text": ""})[0] == 200
+    assert hub("POST", "/api/draft", {"draft": 2, "delete": True})[0] == 200
     assert hub("POST", "/api/draft", {"draft": 2, "text": "Too late"})[0] == 409
     assert [d["id"] for d in store.drafts()] == [3]
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(20)
+M4A = b"\0\0\0\x18ftypM4A " + bytes(20)
+GONE = "a" * 32 + ".png"
+
+
+@pytest.fixture
+def speech(monkeypatch, accounts):
+    """A program that the user selected for speech to text."""
+    monkeypatch.setattr(voice, "SHELL", ("/bin/sh", "-c"))
+
+    def use(command: str) -> None:
+        old = config.load()
+        monkeypatch.setattr(config, "load", lambda: replace(old, voice={"command": command}))
+
+    return use
+
+
+@pytest.mark.parametrize(
+    ("data", "kind"),
+    [
+        (PNG, "png"),
+        (b"\xff\xd8\xff\xe0" + bytes(9), "jpg"),
+        (b"RIFF\0\0\0\0WEBPVP8 ", "webp"),
+        (b"RIFF\0\0\0\0WAVEfmt ", "wav"),
+        (b"\0\0\0\x18ftypheic", "heic"),
+        (M4A, "m4a"),
+        (b"ID3\x04", "mp3"),
+        (b"ID3 tags are lost", ""),
+        (b"caffeine", ""),
+        (b"\0\0\0\x18ftypavif", "heic"),
+        (b"\xff\xfb\x90\x00", "mp3"),
+        (b"<svg onload=alert(1)>", ""),
+        (b"%PDF-1.7", ""),
+        ("Привет".encode(), ""),
+        (b"", ""),
+    ],
+)
+def test_the_content_says_what_a_file_is(data, kind):
+    assert files.ending(data) == kind
+
+
+def test_an_image_and_a_voice_note_reach_the_agent(
+    hub, store, accounts, agterm, speech, monkeypatch, tmp_path
+):
+    folder = tmp_path / "local/app"
+    (folder / ".git").mkdir(parents=True)
+    monkeypatch.setattr(Config, "folders_with_code", lambda _: [folder])
+    monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
+    octets = {"Content_Type": "application/octet-stream"}
+    speech("echo Fix the export; :")
+    image = json.loads(hub("POST", "/api/file", PNG, **octets)[1])["file"]
+    note = json.loads(hub("POST", "/api/file", M4A, **octets)[1])
+    assert note["text"] == "Fix the export"
+    kept = files.find(image)
+    assert (kept.stat().st_mode & 0o777, kept.read_bytes()) == (0o600, PNG)
+    assert hub("GET", f"/api/file?name={image}")[0] == 200
+    order = {
+        "text": "Fix the export",
+        "project": str(folder),
+        "launch": "claude work",
+        "files": [image, note["file"]],
+    }
+    begun = hub("POST", "/api/begin", order)
+    assert begun[0] == 200, begun[1]
+    told = store.task(json.loads(begun[1])["task"])
+    said = store.messages(told["id"])[0]["text"]
+    assert (
+        "Fix the export" in said
+        and str(kept) in said
+        and "voice note can be wrong" in said
+        and ".m4a" not in said
+    )
+    assert kept.exists() and files.find(note["file"]).exists()  # the agent opens the image later
+    assert hub("POST", "/api/begin", {**order, "files": [GONE]})[0] == 409
+
+
+@pytest.mark.parametrize("name", ["../hub.db", "a.png", "%2e%2e/hub.db", "a" * 32 + ".html", GONE])
+def test_only_attached_files_leave_or_go(hub, store, name):
+    files.folder().mkdir()
+    (files.folder() / "a.png").write_bytes(PNG)
+    assert hub("GET", f"/api/file?name={name}")[0] == 404
+    hub("POST", "/api/forget", {"file": name})
+    assert database().exists() and (files.folder() / "a.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Origin": "https://evil.example", "Content_Type": "application/octet-stream"}, 403),
+        ({"Content_Type": "text/plain"}, 403),
+        ({"Content_Type": "application/octet-stream"}, 409),  # not an image or a sound
+    ],
+)
+def test_the_hub_refuses_a_wrong_file(hub, headers, status):
+    assert hub("POST", "/api/file", b"<html>", **headers)[0] == status
+    assert not files.folder().exists() or not list(files.folder().iterdir())
+
+
+def test_a_voice_note_that_nobody_can_read_stays(hub, speech):
+    speech(r"""sh -c 'printf "\377 no model" >&2; exit 3'""")
+    code, reply = hub("POST", "/api/file", M4A, Content_Type="application/octet-stream")
+    got = json.loads(reply)
+    assert (code, got["fault"]) == (200, "\ufffd no model")
+    assert files.find(got["file"]).exists()
+
+
+def test_an_iphone_adds_a_draft(store, speech, monkeypatch, capsys):
+    speech("echo Почини экспорт; :")
+    for data in (b"Fix billing", PNG, M4A):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+        assert cli.run(cli.parser().parse_args(["add"])) == 0
+    drafts = [(d["text"], len(json.loads(d["files"])), d["author"]) for d in store.drafts()]
+    assert drafts == [("Почини экспорт", 1, ""), ("", 1, ""), ("Fix billing", 0, "")]
+    assert "Почини экспорт" in capsys.readouterr().out
+
+
+@pytest.fixture
+def routed(monkeypatch, store, accounts, agterm):
+    """A router for the personal account in session S20."""
+    old = config.load()
+    monkeypatch.setattr(config, "load", lambda: replace(old, router={"personal": {"command": "claude"}}))
+    agterm["S20"] = {
+        **node("S20", "idle"),
+        "context": "agent-hub router: personal",
+        "foreground": ["claude"],
+        "surfaces": [{"kind": "left", "paneID": "P20"}],
+    }
+    store.register(Agent("claude", "S20", "P20", "conv-20", "personal"))
+    typed = []
+    monkeypatch.setattr(term, "enter", lambda *args, **_: typed.append(args) or "")
+    monkeypatch.setenv("AGTERM_SESSION_ID", "S20")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    return typed
+
+
+def test_the_router_proposes_a_place_one_time(hub, store, task, routed, monkeypatch):
+    def answer(*args):
+        return cli.run(cli.parser().parse_args(["route", *args]))
+
+    code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Also the CSV export"})
+    number = json.loads(reply)["input"]
+    assert code == 200
+    assert routed[0][:2] == ("S20", "P20")
+    assert f"Input {number}." in routed[0][2] and routed[0][2].endswith("\nAlso the CSV export")
+    assert json.loads(hub("GET", "/api/state")[1])["routes"] == []
+    monkeypatch.setenv("AGTERM_SESSION_ID", "S9")
+    with pytest.raises(HubError, match="not open for this session"):
+        answer(str(number), "--task", str(task))
+    monkeypatch.setenv("AGTERM_SESSION_ID", "S20")
+    assert answer(str(number), "--task", str(task)) == 0
+    routes = json.loads(hub("GET", "/api/state")[1])["routes"]
+    assert [(r["id"], r["task"], r["title"]) for r in routes] == [(number, task, "Fix sign-in")]
+    with pytest.raises(HubError, match="not open"):
+        answer(str(number), "--new")
+    assert len(store.messages(task)) == 0  # only the user sends the text
+
+
+@pytest.mark.parametrize(
+    ("change", "why", "refused"),
+    [
+        ({}, "", None),
+        ({"status": "active"}, "", "works now"),
+        ({"foreground": ["zsh"]}, "empty", "not ready"),
+        ({"context": ""}, "off", "does not run"),
+    ],
+    ids=["ready", "busy", "agent-ended", "closed"],
+)
+def test_the_hub_works_with_and_without_the_router(hub, agterm, routed, change, why, refused):
+    agterm["S20"].update(change)
+    assert json.loads(hub("GET", "/api/state")[1])["router"]["personal"]["why"] == why
+    code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Also the CSV export"})
+    assert code == (409 if refused else 200)
+    assert not refused or refused in json.loads(reply)["error"]
+
+
+def test_a_text_of_a_private_account_stays_there(
+    hub, store, task, accounts, agterm, routed, monkeypatch, tmp_path
+):
+    mine, theirs = str(tmp_path / "code/app"), str(tmp_path / "local/app")
+    monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine), Path(theirs)])
+    monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
+    draft = store.add_draft("Secret plan", space="work", author="claude")
+    for place in ({"project": theirs}, {"project": mine, "also": [theirs]}, {"draft": draft}):
+        text = {"text": "Secret plan", **place}
+        code, reply = hub("POST", "/api/route", {**text, "account": "personal"})
+        assert (code, routed) == (409, []) and "must not read" in json.loads(reply)["error"]
+        code, reply = hub("POST", "/api/add", {**text, "task": task})
+        assert code == 409 and "this text is work" in json.loads(reply)["error"]
+    order = {"text": "Secret plan", "project": mine, "draft": draft}
+    code, reply = hub("POST", "/api/begin", {**order, "launch": "claude personal"})
+    assert code == 409 and "this text is work" in json.loads(reply)["error"]
+    assert not store.messages(task) and len(store.drafts()) == 1
+    begun = json.loads(hub("POST", "/api/begin", {**order, "launch": "claude work"})[1])["task"]
+    assert store.task(begun)["space"] == "work"  # in a personal repository, but other accounts cannot read it
+    store.register(Agent("claude", "S20", "P20", "conv-21", "work"))  # a different agent in the same session
+    code, reply = hub("POST", "/api/route", {"text": "My plan", "account": "personal"})
+    assert (code, routed) == (409, []) and "runs on work" in json.loads(reply)["error"]
+
+
+def test_two_sessions_cannot_both_be_the_router(hub, agterm, routed):
+    agterm["S21"] = {**agterm["S20"], "id": "S21"}
+    assert json.loads(hub("GET", "/api/state")[1])["router"]["personal"]["why"] == "two"
+    assert hub("POST", "/api/route", {"account": "personal", "text": "Export"})[0] == 409
+
+
+def test_a_session_with_a_task_gets_no_input_of_the_router(hub, store, agterm, routed):
+    lead = store.agent_in("P20")
+    task = store.start(lead, "Own work", "/work/app", [])
+    store.need(lead, [brief.decision("Merge?", "CI is green.", ["Yes", "No"])])
+    code, reply = hub("POST", "/api/route", {"account": "personal", "text": "Export"})
+    assert (code, routed) == (409, []) and "own open task" in json.loads(reply)["error"]
+    assert store.task(task)["question"]
+
+
+def test_the_router_folder_belongs_to_the_user(tmp_path):
+    place = tmp_path / "router"
+    assert router.prepare(place)
+    assert "Bash(agent-hub route:*)" in (place / ".claude/settings.json").read_text()
+    (place / "AGENTS.md").write_text("mine")
+    assert not router.prepare(place)
+    assert (place / "AGENTS.md").read_text() == "mine"
+
+
+def test_a_text_joins_a_task_one_time(hub, store, task, agterm):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
+    question = ask(store, task)
+    draft = store.add_draft("Also the CSV")
+    text = {"task": task, "text": "Also the CSV", "draft": draft}
+    assert hub("POST", "/api/add", text)[0] == 409 and store.task(task)["question"] == question
+    store.answer(task, question, "Yes")
+    store.register(replace(LEAD, conversation="conv-2"))  # after /clear
+    code, reply = hub("POST", "/api/add", text)
+    assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
+    store.register(LEAD)
+    assert hub("POST", "/api/add", text)[0] == 200
+    before = len(store.messages(task))
+    assert hub("POST", "/api/add", text)[0] == 409  # from a second page
+    assert len(store.messages(task)) == before and "Also the CSV" in store.messages(task)[-1]["text"]
+
+
+def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
+    old, new, extra = (files.keep(PNG) for _ in range(3))
+    draft = store.add_draft("Fix", files=[old])
+    save = {"draft": draft, "text": "Fix it", "seen": [old]}
+    assert hub("POST", "/api/draft", {**save, "files": [old, new]})[0] == 200
+    assert hub("POST", "/api/draft", {**save, "files": []})[0] == 200  # another page, opened before
+    assert json.loads(store.draft(draft)["files"]) == [new]
+    assert not (files.folder() / old).exists() and files.find(new)
+    assert hub("POST", "/api/draft", {**save, "files": [old]})[0] == 200  # and one that still shows it
+    assert json.loads(store.draft(draft)["files"]) == [new]
+    store.edit_draft(draft, "Fix it", [new, extra], [new])
+    assert hub("POST", "/api/add", {"task": task, "text": "Fix it", "files": [new], "draft": draft})[0] == 200
+    assert json.loads(store.draft(draft)["files"]) == [extra]
+    store.drop_draft(draft)
+    assert store.add_draft("Next") != draft  # an old page must not find a new draft under this number
+
+
+def test_a_shortcut_key_can_only_add(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(phone, "server", lambda: type("S", (), {"argv": []}))
+    monkeypatch.setattr(phone, "policy", lambda _: {"authorizedkeysfile": [".ssh/authorized_keys"]})
+    key = "ssh-ed25519 " + "A" * 60
+    keys = tmp_path / ".ssh/authorized_keys"
+    keys.parent.mkdir()
+    keys.write_text("ssh-rsa OLD me")  # no line end
+    phone.admit(f"{key} iphone\n", Path("/opt/hub/agent-hub"))
+    assert keys.read_text().splitlines() == [
+        "ssh-rsa OLD me",
+        f'restrict,command="/opt/hub/agent-hub add" {key} agent-hub-iphone',
+    ]
+    for bad in (key, 'x",command="sh" ssh-ed25519 AAAA', "ssh-ed25519"):
+        with pytest.raises(HubError):
+            phone.admit(bad, Path("/opt/hub/agent-hub"))
 
 
 @pytest.mark.parametrize(
@@ -1013,6 +1323,34 @@ def test_other_sites_cannot_answer_for_the_user(hub, store, task, headers):
     if "Host" in headers:  # a name that points here must not read the tasks either
         assert hub("GET", "/api/state", **headers)[0] == 403
     assert hub("POST", "/api/answer", body)[0] == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example", "Content-Type": "text/plain"},
+        {"Origin": "http://127.0.0.1", "Content-Type": "application/json"},
+    ],
+    ids=["other-site", "page"],
+)
+def test_the_rest_of_a_large_request_is_not_a_new_request(running, store, task, headers):
+    host = f"127.0.0.1:{running.server_port}"
+    body = json.dumps({"task": task, "text": "Merge it"})
+    hidden = (
+        f"POST /api/answer HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n{body}"
+    ).encode()
+    large = b"x" * (1 << 20) + hidden
+    head = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+    with socket.create_connection(("127.0.0.1", running.server_port), timeout=5) as link:
+        link.sendall(
+            f"POST /api/answer HTTP/1.1\r\nHost: {host}\r\n{head}Content-Length: {len(large)}\r\n\r\n".encode()
+        )
+        with suppress(OSError):  # the server can close before it reads all
+            link.sendall(large)
+            while link.recv(65536):
+                pass
+    assert not store.messages(task)
 
 
 def test_the_page_answers_through_a_forwarded_port(hub, store, task):
@@ -1162,7 +1500,10 @@ def unread(store, task, waiter):
         (lambda store, task: need(store, "cost", 6), ["autopilot.held"]),
         # Marks without a reason are from a version before 0.2.1.
         (lambda store, task: [need(store, "cost", 6), store.db.execute("update message set guarded=1")], []),
-        (lambda store, task: (Path.home() / ".claude/settings.json").write_text("{}"), ["hooks.claude"]),
+        (
+            lambda store, task: (Path.home() / ".claude/settings.json").write_text("{}"),
+            ["hooks.claude", "install.images"],
+        ),
         (lambda store, task: log.failed("server.error", KeyError("x")), ["error.internal"]),
         (lambda store, task: log.write("answer.notice", "draft", task=task), ["answer.notice"]),
         (lambda store, task: log.write("answer.typed", task=task, msg=9), []),

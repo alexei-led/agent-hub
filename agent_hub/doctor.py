@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_hub import __version__, config, log, phone, term, trace
-from agent_hub.install import COMMAND, EVENTS
+from agent_hub.install import COMMAND, EVENTS, READS
 from agent_hub.store import AUTOPILOT, ENDED, HubError, Store, database
 
 Line = dict[str, Any]
@@ -188,6 +188,14 @@ class Doctor:
                     f"no hook for {', '.join(missing)}",
                     f"grep -c claude-hook {shown}",
                     "install.py with_hooks()",
+                )
+            if READS not in found.get("permissions", {}).get("allow", []):
+                self.add(
+                    "install.images",
+                    "Claude Code can read the images of the user without a question",
+                    "settings.json has no such rule",
+                    f"grep -c agent-hub/files {shown}",
+                    "agent-hub install",
                 )
             if off := [
                 name

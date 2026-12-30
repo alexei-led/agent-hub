@@ -12,9 +12,10 @@ import sys
 import threading
 import time
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 
-from agent_hub import __version__, brief, config, doctor, hooks, log, phone, term, trace
+from agent_hub import __version__, brief, config, doctor, files, hooks, log, phone, router, term, trace, voice
 from agent_hub.install import install
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
@@ -151,8 +152,16 @@ def open_hub() -> None:
         ).strip()
     if not becomes(__version__):
         raise HubError(f"the server does not answer on {URL}; look at the {NAME} session")
-    if not term.sessions()[session].get("htmlOverlays"):
-        term.ctl("session", "overlay", "open", "--url", URL, "--js", "--chromeless", "--target", session)
+    pages = term.sessions()[session].get("htmlOverlays") or []
+    if any(page.get("fileDrops") is False and page.get("url") == URL for page in pages):  # from before 0.6
+        term.ctl("session", "overlay", "close", "--target", session)
+        pages = []
+    if not pages:
+        page = ("session", "overlay", "open", "--url", URL, "--js", "--chromeless", "--target", session)
+        try:
+            term.ctl(*page, "--file-drops")
+        except term.TerminalError:  # an agterm that does not know the option
+            term.ctl(*page)
     term.ctl("session", "select", "--target", session)
 
 
@@ -169,15 +178,87 @@ def rename(store: Store, agent: Agent, name: str) -> None:
     term.ctl("session", "rename", name, "--target", task["session"])
 
 
-def new(store: Store, text: str) -> int:
+def taken(data: bytes) -> tuple[str, str]:
+    """The text and the file that something from outside becomes. A sound that nobody can read stays as a file."""
+    if not files.ending(data):
+        try:
+            return data.decode(), ""
+        except UnicodeDecodeError as error:
+            raise HubError("this is no text, and no image or sound that the hub knows") from error
+    name = files.keep(data)
+    if not files.sound(name):
+        return "", name
+    try:
+        return voice.text(files.find(name)), name
+    except HubError as error:
+        with suppress(OSError):  # the iPhone can be gone, but its recording must get a draft
+            print(f"{NAME}: {error}", file=sys.stderr)
+        return "", name
+
+
+def add(store: Store) -> int:
+    """A draft from stdin. An iPhone can run only this command, thus it reads no arguments."""
+    data = sys.stdin.buffer.read(files.MOST + 1)
+    if len(data) > files.MOST:
+        raise HubError(f"this is larger than {files.MOST >> 20} MB")
+    text, name = taken(data)
+    number = store.add_draft(text, files=[name] if name else [])
+    print(f"Draft {number}: {text.strip()[:200] or 'no text yet'}")
+    return 0
+
+
+def new(store: Store, text: str, paths: list[str]) -> int:
     """The draft of the user or of an agent. Only a folder where the page can start a task counts as its project."""
+    texts, names = [text], []
+    for path in paths:
+        try:
+            said, name = taken(Path(path).read_bytes())
+        except OSError as error:
+            raise HubError(f"cannot read {path}: {error.strerror}") from error
+        if not name:
+            raise HubError(f"{path} is no image or sound that the hub knows")
+        texts.append(said)
+        names.append(name)
     accounts, folder = config.load(), config.checkout(os.getcwd())
     known = store.agent_in(os.environ.get("AGTERM_PANE_ID", ""))
-    author = "claude" if os.environ.get("CLAUDE_CODE_SESSION_ID") else known.kind if known else ""
+    author, account = (known.kind, known.account) if known else ("", "")
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):  # also in a terminal without the hooks
+        author, account = "claude", accounts.account("claude", os.environ)
     project = folder if Path(folder) in accounts.folders_with_code() else ""
-    space = accounts.owner(folder, []) or (known.account if known else "")
-    number = store.add_draft(text, project, space, author)
+    spaces = [accounts.owner(folder, []), account]
+    space = next(filter(accounts.private, spaces), next(filter(None, spaces), ""))
+    number = store.add_draft("\n\n".join(filter(None, texts)), project, space, author, names)
     print(f"draft {number} is on the page")
+    return 0
+
+
+def route(store: Store, args: argparse.Namespace) -> int:
+    """The answer of the router. The session is the proof: the hub typed the input there."""
+    if args.task:
+        one(args.task, store)
+    elif not args.new and not args.ask.strip():
+        raise HubError("the question is empty")
+    known = {name: str(path) for name, path in config.load().names().items()} if args.project else {}
+    if args.project and args.project not in known:
+        raise HubError(f"{args.project} is not in the project folders of config.json")
+    session = os.environ.get("AGTERM_SESSION_ID", "")
+    account = store.routed(args.input, session, args.task, known.get(args.project, ""), args.ask)
+    router.answered(config.load(), account)
+    print("the user sees your choice; stop now")
+    return 0
+
+
+def route_way(store: Store, args: argparse.Namespace) -> int:
+    accounts = config.load()
+    if args.action == "here":
+        agent = caller(store)
+        rules = router.here(store, accounts, agent, args.account or agent.account)
+        print(f"this session is the router of {agent.account}. Its rules and memory: {rules}. Read them now.")
+        return 0
+    account = args.account or next(iter(accounts.router), "")
+    session = router.start(accounts, account)
+    term.ctl("session", "select", "--target", session)
+    print(f"the router of {account} is in {router.folder(account, router.settings(accounts, account))}")
     return 0
 
 
@@ -194,7 +275,22 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument("--goal", required=True, help="what this is and why, for a person who forgot it")
     start.add_argument("--ref", action="append", default=[], help="a Bead id, or an issue or PR URL")
     new = add("new", "Put a draft of a task on the page. The user starts it there.")
-    new.add_argument("text", help="what must be done, or - for stdin")
+    new.add_argument("text", nargs="?", default="", help="what must be done, or - for stdin")
+    new.add_argument("--file", action="append", default=[], help="an image, or a sound that becomes text")
+    add("add", "Put a text, an image or a sound from stdin in a draft. For a shortcut on the iPhone.")
+    way_to = add("route", "The router says where a text of the user belongs.")
+    way_to.add_argument("input", type=int)
+    place = way_to.add_mutually_exclusive_group(required=True)
+    place.add_argument("--task", type=int, help="the task that it continues")
+    place.add_argument("--new", action="store_true", help="it is new work")
+    place.add_argument("--ask", default="", help="one question for the user")
+    way_to.add_argument("--project", default="", help="the name of the repository of new work")
+    keeper = add("router", "Start the router, or show it.")
+    keeper.add_argument("action", nargs="?", choices=("start", "here"), default="start")
+    keeper.add_argument("--account", default="", help="without it, the first router in config.json")
+    speech = add("voice", "Print the text of a sound file.")
+    speech.add_argument("sound", nargs="?", type=Path)
+    speech.add_argument("--install", action="store_true", help="download speech to text, 36 MB")
     stage = add("stage", "Say what the work is at now.")
     stage.add_argument("stage", choices=STAGES)
     stage.add_argument("note", help="one sentence for the user")
@@ -236,6 +332,9 @@ def parser() -> argparse.ArgumentParser:
     phone_way.add_argument(
         "--allow", action="store_true", help="let the SSH server open localhost pages; asks for sudo"
     )
+    phone_way.add_argument(
+        "--key", default="", help="the public key of a shortcut, which can only add drafts"
+    )
     add("open", "Show the hub in agterm.")
     serve = add("serve", "Run the server.")
     serve.add_argument("--port", type=int, default=PORT)
@@ -264,7 +363,16 @@ def run(args: argparse.Namespace) -> int:
         print(text)
         return 1 if differences else 0
     if args.command == "phone":
-        return phone.report(args.allow)
+        return phone.admit(args.key, LAUNCHER) if args.key else phone.report(args.allow)
+    if args.command == "voice":
+        if args.install:
+            voice.install()
+            print("speech to text is ready")
+        elif not args.sound:
+            raise HubError("which sound? agent-hub voice FILE, or agent-hub voice --install")
+        else:
+            print(voice.text(args.sound))
+        return 0
     store = Store()
     if args.command == "claude-hook":
         return hooks.claude(store)
@@ -299,7 +407,13 @@ def run(args: argparse.Namespace) -> int:
         print(show(one(args.task, store), store, True))
         return 0
     if args.command == "new":
-        return new(store, sys.stdin.read() if args.text == "-" else args.text)
+        return new(store, sys.stdin.read() if args.text == "-" else args.text, args.file)
+    if args.command == "add":
+        return add(store)
+    if args.command == "router":
+        return route_way(store, args)
+    if args.command == "route":
+        return route(store, args)
     agent = caller(store)
     if args.command == "history":
         task = store.current(agent.conversation)
@@ -311,7 +425,7 @@ def run(args: argparse.Namespace) -> int:
         space = accounts.owner(project, args.ref) or agent.account
         number = store.start(agent, args.title, project, args.ref, space, config.checkout(project), args.goal)
         print(f"task {number} is open")
-        print(store.recall(number, lambda row: not accounts.closed(row, agent)))
+        print(store.recall(number, lambda row: accounts.recalls(row, agent, space)))
     elif args.command == "resume":
         store.resume(agent, one(args.task, store)["id"])
         print(show(store.task(args.task), store, True))
