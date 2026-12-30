@@ -221,7 +221,8 @@ def new(store: Store, text: str, paths: list[str]) -> int:
     known = store.agent_in(os.environ.get("AGTERM_PANE_ID", ""))
     author = "claude" if os.environ.get("CLAUDE_CODE_SESSION_ID") else known.kind if known else ""
     project = folder if Path(folder) in accounts.folders_with_code() else ""
-    space = accounts.owner(folder, []) or (known.account if known else "")
+    spaces = [accounts.owner(folder, []), known.account if known else ""]
+    space = next(filter(accounts.private, spaces), next(filter(None, spaces), ""))
     number = store.add_draft("\n\n".join(filter(None, texts)), project, space, author, names)
     print(f"draft {number} is on the page")
     return 0
@@ -233,7 +234,7 @@ def route(store: Store, args: argparse.Namespace) -> int:
         one(args.task, store)
     elif not args.new and not args.ask.strip():
         raise HubError("the question is empty")
-    known = {path.name: str(path) for path in config.load().folders_with_code()} if args.project else {}
+    known = {name: str(path) for name, path in config.load().names().items()} if args.project else {}
     if args.project and args.project not in known:
         raise HubError(f"{args.project} is not in the project folders of config.json")
     session = os.environ.get("AGTERM_SESSION_ID", "")
@@ -247,7 +248,7 @@ def route_way(store: Store, args: argparse.Namespace) -> int:
     accounts = config.load()
     if args.action == "here":
         agent = caller(store)
-        rules = router.here(accounts, agent, args.account or agent.account)
+        rules = router.here(store, accounts, agent, args.account or agent.account)
         print(f"this session is the router of {agent.account}. Its rules and memory: {rules}. Read them now.")
         return 0
     account = args.account or next(iter(accounts.router), "")

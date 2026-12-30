@@ -7,6 +7,7 @@ close it, start it again, or run a different agent there.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -121,11 +122,18 @@ def start(accounts: config.Config, account: str) -> str:
     return session
 
 
-def here(accounts: config.Config, agent: Agent, account: str) -> Path:
+def free(store: Store, session: str) -> None:
+    """A typed input counts as the words of the user, thus it would close the open question of a task."""
+    if any(task["session"] == session for task in store.tasks(time.time())):
+        raise HubError("the session of the router has its own open task: use a session without a task")
+
+
+def here(store: Store, accounts: config.Config, agent: Agent, account: str) -> Path:
     """This session becomes the router, and no other one is it. Returns its rules."""
     chosen = settings(accounts, account)
     if agent.account != account:
         raise HubError(f"this agent runs on {agent.account}, not on {account}")
+    free(store, agent.session)
     place, sessions = folder(account, chosen), term.sessions()
     prepare(place)
     for key in marked(sessions).get(account, []):
@@ -156,6 +164,7 @@ def ask(store: Store, accounts: config.Config, account: str, text: str, selected
         raise HubError("the hub does not know the agent of the router yet: send it a message in its terminal")
     if agent.account != account:
         raise HubError(f"the agent in the session of the router runs on {agent.account}, not on {account}")
+    free(store, now["session"])
     number = store.ask_router(account, now["session"])
     more = [f"The user selected the repository {selected}."] if selected else []
     more += [f"It comes with {images} image{'' if images == 1 else 's'}."] if images else []

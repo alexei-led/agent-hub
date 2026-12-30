@@ -550,8 +550,7 @@ def where(accounts: config.Config) -> dict[str, Any]:
         used, names = workspaces()
     except term.TerminalError:
         used, names = {}, []
-    for path in sorted(accounts.folders_with_code(), key=lambda path: len(path.parts)):
-        name = path.name if path.name not in projects else "/".join(path.parts[-3:])
+    for name, path in accounts.names().items():
         projects[name] = {
             "path": str(path),
             "name": name,
@@ -595,13 +594,15 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     owners = {path: accounts.owner(path, []) for path in folders}
     command = launch_command(accounts, body["launch"], owners)
     kind, account, *router = body["launch"].split(" ", 2)
-    if other := reserved(store, accounts, body) - {account}:
-        raise HubError(f"this text is {min(other)}: start an agent of that account")
+    theirs = reserved(store, accounts, body)
+    helpers = str(body.get("workers") or "").split(" ")[1:2] if body.get("team") else []
+    if any(theirs - {name} for name in (account, *helpers)):
+        raise HubError(f"this text is {min(theirs)}: start only agents of that account")
     told = files.told(body.get("files") or [])  # before a session opens: a file can be gone
     team = TEAM if body.get("team") else ""
     if team and (workers := body.get("workers")):
         team += WORKERS.format(agent=workers, command=launch_command(accounts, workers, owners))
-    elif team and any(map(accounts.private, owners.values())):
+    elif team and theirs:
         team += LIMIT.format(account=account)
     name = str(body.get("workspace") or "").strip()[:60] or workspaces()[0].get(folder, Path(folder).name)
     session = term.open_session(command, session_name(text, folder), folder, "", name)
@@ -610,8 +611,8 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     more = [f"Repositories of this task: {', '.join(folders)}"] if len(folders) > 1 else []
     more += [told] if told else []
     more += [team] if team else []
-    # One private repository makes the task private: other accounts must not read it.
-    space = next(filter(accounts.private, owners.values()), owners[folder]) or account
+    # One private repository, or a private agent that wrote the draft, makes the task private.
+    space = min(theirs, default=owners[folder]) or account
     goal = str(body.get("goal") or "")
     task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
     for path in folders:
@@ -634,17 +635,21 @@ def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
     task, text = store.task(int(body["task"])), str(body["text"]).strip()
     if not text:
         raise HubError("say what to do")
-    if other := reserved(store, config.load(), body) - {task["account"]}:
-        raise HubError(f"this text is {min(other)}, and the agent of the task runs on {task['account']}")
+    theirs = reserved(store, config.load(), body)
+    if theirs - {task["account"]} or theirs - {task["space"]}:  # the space says who can read the task
+        raise HubError(
+            f"this text is {min(theirs)}, and the task is not: agents of other accounts can read it"
+        )
     if task["question"]:
         raise HubError("this task asks you something: open it and answer first")
     text = "\n\n".join(filter(None, [text, files.told(body.get("files") or [])]))
-    if task["session"] in term.sessions():
+    if node := term.sessions().get(task["session"]):
         mine = store.current(task["conversation"]) if task["conversation"] else None
         if mine and mine["id"] != task["id"]:
             raise HubError(f"the agent of this task works on task {mine['id']} now: add the text there")
         lives = store.agent_in(task["pane"])
-        if task["conversation"] and not (lives and lives.conversation == task["conversation"]):
+        known = lives and lives.conversation == task["conversation"] and term.agent(node) == task["kind"]
+        if task["conversation"] and not known:
             raise HubError("the agent of this task cannot take messages: look at its terminal")
     else:
         proceed(store, task, reread)

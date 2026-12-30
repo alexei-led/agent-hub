@@ -73,6 +73,13 @@ class Config:
             git.parent for root in roots for git in [root / ".git", *root.glob("*/.git")] if git.exists()
         )
 
+    def names(self) -> dict[str, Path]:
+        """The repositories by the names on the page. The one nearest to the root has the short name."""
+        found: dict[str, Path] = {}
+        for path in sorted(self.folders_with_code(), key=lambda path: len(path.parts)):
+            found["/".join(path.parts[-3:]) if path.name in found else path.name] = path
+        return found
+
     def closed(self, task: Mapping[str, Any] | sqlite3.Row, agent: Agent) -> bool:
         """What an agent reads goes to its account's model; a private account's tasks stay on that account."""
         return (
@@ -175,8 +182,10 @@ def load() -> Config:
             for one in router.values()
         ):
             raise ValueError("router holds texts for each account: command, continue and folder")
-        if not isinstance(voice.get("command", ""), str) or not all(
-            isinstance(term, str) for term in voice.get("terms", [])
+        if (
+            not isinstance(voice.get("command", ""), str)
+            or not isinstance(voice.get("terms", []), list)
+            or not all(isinstance(term, str) for term in voice.get("terms", []))
         ):
             raise ValueError("voice holds a command and a list of terms")
         for rules in accounts.values():

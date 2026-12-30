@@ -346,7 +346,7 @@ The router only proposes. Nothing goes to an agent until you push a button, and 
    }
    ```
 
-2. Push "Start the router" in the window for a new task, or type `agent-hub router`. The first time, Claude Code asks if you trust the folder.
+2. Push "Start the router" in the window for a new task, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
 3. Write a text and push "Ask the router".
 
 The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
@@ -401,7 +401,7 @@ The agents use most commands. You use these:
 | `agent-hub new 'Fix the export'` | Puts a draft of a task on the page |
 | `agent-hub new --file screen.png` | Puts an image or a voice note in a draft |
 | `agent-hub voice FILE` | Prints the text of a sound. `--install` gets speech to text |
-| `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router |
+| `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router, `--account` selects the account |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |

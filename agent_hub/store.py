@@ -71,7 +71,7 @@ create table if not exists draft(
   id integer primary key autoincrement, at real not null, text text not null, project text not null, space text not null,
   author text not null, files text not null default '[]');
 create table if not exists route(
-  id integer primary key, at real not null, account text not null, session text not null,
+  id integer primary key autoincrement, at real not null, account text not null, session text not null,
   task integer, project text not null default '', question text not null default '', answered real);
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
@@ -331,7 +331,8 @@ class Store:
             raise HubError("the draft is empty")
         with self.write():
             old = json.loads(self.draft(number)["files"])
-            kept = [*files, *(name for name in old if name not in seen and name not in files)]
+            kept = [name for name in files if name in old or name not in seen]
+            kept += [name for name in old if name not in seen and name not in files]
             self.db.execute(
                 "update draft set text=?, files=? where id=?", (text.strip(), json.dumps(kept), number)
             )

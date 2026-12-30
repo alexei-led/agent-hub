@@ -1844,8 +1844,9 @@ let setup = null,
   picker = "",
   words = "", // in the search field of a picker
   attached = JSON.parse(saved("files") || "[]"), // the files of the text in the window
-  receiving = 0, // files on their way to the hub
+  coming = [], // for each file on its way to the hub, the draft that gets it
   leaving = null, // the draft that goes to an agent now
+  sending = [], // and its files
   routing = null, // the last text that the router got
   starting = false;
 const named = (name) => setup.projects.find((p) => p.name === name);
@@ -2095,9 +2096,9 @@ function fill() {
         : g.workers
           ? ` It leads a team. The workers are ${agentName(g.workers)}.`
           : " It leads a team and selects the agents for the workers."
-    }${$("pilot").checked ? " Autopilot is on." : ""}`;
+    }${$("pilot").checked ? " Autopilot is on." : ""}${attached.some(sound) ? " The agent gets your text, not the voice note." : ""}`;
   $("text").readOnly = locked();
-  $("start").disabled = starting || receiving > 0 || !!g.fault;
+  $("start").disabled = starting || receiving() > 0 || !!g.fault;
   drawFiles();
   drawAdvice(g);
   const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
@@ -2112,9 +2113,16 @@ function setFiles(names) {
 }
 // The text of a draft is on its way to an agent, and the draft goes with it.
 const locked = () => starting && !!report && report === leaving;
+const receiving = () => coming.filter((into) => into === report).length;
+function leaves(files) {
+  starting = true;
+  leaving = report;
+  sending = files;
+  fill();
+}
 function drawFiles() {
   $("files").hidden = !!report && !report.hub;
-  const drawn = `${attached} ${receiving}`;
+  const drawn = `${attached} ${receiving()}`;
   if ($("files").dataset.drawn === drawn) return; // a sound can play here
   $("files").dataset.drawn = drawn;
   const remove = (name) =>
@@ -2125,7 +2133,7 @@ function drawFiles() {
         class: "link",
         "aria-label": sound(name) ? "Remove the voice note" : "Remove the image",
         onclick: () => {
-          if (locked()) return;
+          if (locked() || (starting && sending.includes(name))) return; // an agent opens it soon
           setFiles(attached.filter((other) => other !== name));
           // The hub still has the draft with this file until the window closes.
           if (!report?.files?.includes(name)) post("forget", { file: name });
@@ -2144,7 +2152,7 @@ function drawFiles() {
         remove(name),
       ),
     ),
-    receiving ? el("span", { class: "dim small" }, "The hub reads the file…") : "",
+    receiving() ? el("span", { class: "dim small" }, "The hub reads the file…") : "",
     button("chip", pasteImage, "Paste from the Mac"),
   );
 }
@@ -2159,10 +2167,10 @@ async function play(place, name) {
 async function attach(send) {
   if (locked()) return;
   const into = report;
-  receiving++;
+  coming.push(into);
   fill();
   const got = await send();
-  receiving--;
+  coming.splice(coming.indexOf(into), 1);
   if (!got) return fill();
   if (!$("new").open || report !== into) {
     fill();
@@ -2294,13 +2302,13 @@ async function startRouter(account) {
   if (await post("router", { account })) note("The router starts. It is ready in some seconds.");
 }
 async function addTo(task) {
-  if (starting || receiving) return;
+  if (starting || receiving()) return;
   const found = report,
     text = $("text").value,
     files = attached;
-  starting = true;
-  leaving = found;
-  fill();
+  let closed = false;
+  $("new").addEventListener("close", () => (closed = true), { once: true });
+  leaves(files);
   const added = await post("add", {
     task,
     text,
@@ -2313,6 +2321,8 @@ async function addTo(task) {
   if (!added) return fill();
   handedOver(found, text, files);
   note("Sent to the agent of this task.");
+  if (closed && $("new").open) return fill(); // the user writes the next text
+  $("pilot").checked = false;
   goTo(`t${task}`);
 }
 // The text is with an agent now. What the user wrote after that stays.
@@ -2374,7 +2384,7 @@ function drawSimilar(tasks) {
           ),
           // An open question needs its own answer.
           x.needs !== "question" &&
-            (!only || x.account === only) &&
+            (!only || (x.account === only && x.space === only)) &&
             el(
               "button",
               {
@@ -2475,12 +2485,10 @@ $("new").querySelector("form").onsubmit = async (e) => {
   const g = guess(),
     files = attached,
     found = report; // the user can close the window before the reply, and open it again
-  if (starting || receiving || g.fault) return;
+  if (starting || receiving() || g.fault) return;
   let closed = false;
   $("new").addEventListener("close", () => (closed = true), { once: true });
-  starting = true;
-  leaving = found;
-  fill();
+  leaves(files);
   const begun = await post("begin", {
     text: g.text,
     project: named(g.project).path,
