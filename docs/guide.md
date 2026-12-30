@@ -73,6 +73,8 @@ flowchart LR
 
 The iPhone shows an address with `127.0.0.1` and a number that is not 7431. This is correct: agterm listens there and sends the page through SSH.
 
+"Show terminal" selects the session on the Mac. agterm on the iPhone does not follow. The page then says which session to open: go back to the list of agterm and tap its name.
+
 `--allow` puts some lines at the top of the settings file of that server:
 
 - The SSH server can then forward to each port of `localhost`, `127.0.0.1` and `::1` on this Mac. Thus a hub on a different port and other localhost pages in agterm operate too.

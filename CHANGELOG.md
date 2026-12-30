@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 (2026-12-30)
+
+- On an iPhone, "Show terminal" says which session to open in the list of agterm. Before, nothing seemed to happen, because the button selects the session only on the Mac.
+
 ## 0.7.0 (2026-12-30)
 
 - Speak a task or an answer: push the microphone, speak, push again, or use the key `m`. The sound becomes text on this Mac. Then Claude removes "um" and repetitions and corrects names and terms, in the languages that you spoke. The corrected words have a mark, and "As spoken" shows the first text. Nothing goes to an agent before you push "Start" or "Send".
