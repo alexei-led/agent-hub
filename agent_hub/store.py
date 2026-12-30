@@ -485,9 +485,12 @@ class Store:
         with self.write():
             self.db.executemany("update verdict set told=1 where id=?", [(row["id"],) for row in lessons])
 
-    def score(self) -> list[sqlite3.Row]:
+    def score(self, since: float = 0) -> list[sqlite3.Row]:
+        """How many places were right. The router was not sure about one with "or"."""
         return self.db.execute(
-            "select account, sum(said=chosen) good, count(*) total from verdict group by account"
+            "select account, sum(said=chosen) good, count(*) total from verdict"
+            " where at>? and said not like '% or %' group by account",
+            (since,),
         ).fetchall()
 
     # Texts that go out in some seconds, so that the user can take them back

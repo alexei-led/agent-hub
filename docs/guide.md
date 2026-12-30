@@ -351,23 +351,22 @@ The hub cannot make sure that an agent marks each such question. Permission prom
 
 ## The router
 
-The router is an agent that reads your text and finds the task to which it belongs. It is not necessary: without it, you select the place.
+The router is an agent that reads your text and finds the tasks to which its parts belong. It is not necessary: without it, you select the place.
 
 ```mermaid
 flowchart LR
-  you[You push<br/>Ask the router]:::up --> router[Router session<br/>in agterm]:::ext
-  router -->|a part of a task| add[Add to this task]:::up
-  router -->|new work| start[Start]:::up
-  router -->|not clear| ask[One question]:::up
-  add --> agent[The agent gets<br/>your own words]:::core
-  start --> agent
+  you[You speak or write<br/>all in one text]:::up --> router[Router session<br/>in agterm]:::ext
+  router --> parts[Each phrase with its place]:::up
+  router --> answer[An answer to<br/>your question]:::up
+  parts -->|Send| old[Tasks that exist]:::core
+  parts -->|Send| new[New tasks]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
   classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-The router only proposes. Nothing goes to an agent until you push a button, and the agent gets your text, not the words of the router.
+The router only proposes. Nothing goes to an agent until you push a button, and each agent gets your words, not the words of the router. The hub refuses a part that is not an exact quote from your text.
 
 1. Add the command of the router to `config.json`, for each account that needs one. A fast setting is sufficient:
 
@@ -382,12 +381,12 @@ The router only proposes. Nothing goes to an agent until you push a button, and 
    }
    ```
 
-2. Push "Start the router" in the window for a new task, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
-3. Write a text and push "Ask the router".
+2. Push "Start the router" on the page, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
+3. Speak or write at the bottom of the page.
 
 The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
 
-- **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. Correct the router with words, and it writes down what it learned. The key `folder` in `config.json` selects a different folder.
+- **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. If you send a phrase to a different place, the router gets this with your next text and writes down what it learned. You can also correct it with words. `agent-hub doctor` shows how often it was right. The key `folder` in `config.json` selects a different folder.
 - **Its agent** can be Claude Code or Pi. To use a session that already runs, tell its agent to run `agent-hub router here`. The agent must be on the same account. It then reads the rules and the memory in this folder.
 - **Its session** is known by a mark, the context `agent-hub router: ACCOUNT`, which agterm keeps. The name and the position of the session are not important.
 - **A private account** needs its own router. The router and the tasks of a different account do not get a text for a repository of the private account, and no draft that an agent of the private account wrote.
@@ -440,6 +439,7 @@ The agents use most commands. You use these:
 | `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router, `--account` selects the account |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks and their branches |
+| `agent-hub news` | Says what finished and what waits since your last answer. `--hours 8` for a longer time |
 | `agent-hub tell 12 'text'` | Writes to the agent of task 12 |
 | `agent-hub wait --task 12` | Waits until task 12 ends or writes |
 | `agent-hub history 12` | Shows all messages of task 12 |
