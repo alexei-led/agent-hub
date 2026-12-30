@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import secrets
 import subprocess
 import threading
 import time
@@ -43,28 +42,25 @@ REFUSED = "macOS does not let agterm use the microphone: System Settings, Privac
 
 
 class Microphone:
-    """One recording at a time."""
+    """One recording at a time. Its name says to which page it belongs."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.process: subprocess.Popen[str] | None = None
         self.path = Path()
+        self.place = ("", "")
         self.level, self.asked = -60, 0.0
+        self.unsaved: set[str] = set()  # not yet a draft with its text: an update of the hub waits
 
-    @property
-    def on(self) -> bool:
-        return self.process is not None
-
-    def start(self, left: Callable[[str], None]) -> None:
-        """left gets the name of a recording whose page is gone."""
+    def start(self, place: tuple[str, str], left: Callable[[str], object]) -> str:
+        """The name of the recording. place is for its draft. left gets the name if the page is gone."""
         with self.lock:
             if self.process:
                 raise HubError("the microphone records already")
-            files.folder().mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.path = files.folder() / f"{secrets.token_hex(16)}.m4a"
+            path = files.fresh("m4a")
             try:
                 process = subprocess.Popen(
-                    ["osascript", "-l", "JavaScript", "-e", RECORDER, str(self.path), str(MOST)],
+                    ["osascript", "-l", "JavaScript", "-e", RECORDER, str(path), str(MOST)],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
@@ -75,52 +71,61 @@ class Microphone:
             first = process.stdout.readline().strip()
             if not first.lstrip("-").isdigit():
                 process.wait()
-                self.path.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
                 log.write("microphone.refused", first or "ended")
                 raise HubError(REFUSED if first == "refused" else "the microphone does not work")
-            self.process, self.level, self.asked = process, int(first), time.time()
+            self.process, self.path, self.place = process, path, place
+            self.level, self.asked = int(first), time.time()
+            self.unsaved.add(path.name)
         threading.Thread(target=self._follow, args=(process,), daemon=True).start()
-        threading.Thread(target=self._watch, args=(process, left), daemon=True).start()
+        threading.Thread(target=self._watch, args=(process, path.name, left), daemon=True).start()
+        return path.name
 
     def _follow(self, process: subprocess.Popen[str]) -> None:
         for line in process.stdout or ():
-            if line.strip().lstrip("-").isdigit():
+            if self.process is process and line.strip().lstrip("-").isdigit():
                 self.level = int(line)
 
-    def _watch(self, process: subprocess.Popen[str], left: Callable[[str], None]) -> None:
+    def _watch(self, process: subprocess.Popen[str], name: str, left: Callable[[str], object]) -> None:
         while self.process is process:
             time.sleep(1)
             if self.process is process and time.time() - self.asked > ALONE:
                 try:
-                    left(self.stop())
+                    left(name)
                 except HubError as error:
                     log.failed("microphone.error", error)
                 return
 
-    def listen(self) -> dict[str, int | bool]:
+    def listen(self, name: str) -> dict[str, int | bool]:
         """For the page. on is false when the longest time is over: then the page asks for the text."""
-        self.asked = time.time()
-        return {"on": bool(self.process and self.process.poll() is None), "level": self.level}
-
-    def stop(self) -> str:
-        """The name of the recording."""
         with self.lock:
-            process, self.process = self.process, None
-            if not process:
-                raise HubError("the microphone does not record")
-            stop = Path(f"{self.path}.stop")
-            log.append(stop, "")
+            if not self.process or self.path.name != name:
+                return {"on": False, "level": -60}
+            self.asked = time.time()
+            return {"on": self.process.poll() is None, "level": self.level}
+
+    def stop(self, name: str) -> tuple[str, str]:
+        """The place for the draft."""
+        with self.lock:
+            process, path = self.process, self.path
+            if not process or path.name != name:
+                raise HubError("this recording is over. If it is not in Drafts, speak again")
+            stop = Path(f"{path}.stop")
             try:
+                log.append(stop, "")
                 process.wait(5)
-            except subprocess.TimeoutExpired:
+            except (OSError, subprocess.TimeoutExpired) as error:
+                log.failed("microphone.error", error)
                 process.kill()
                 process.wait()
             finally:
+                self.process = None
                 stop.unlink(missing_ok=True)
-            if not self.path.exists():
+            if not path.exists():
+                self.unsaved.discard(name)
                 raise HubError("the microphone made no recording")
-            os.chmod(self.path, 0o600)
-            return self.path.name
+            os.chmod(path, 0o600)
+            return self.place
 
 
 microphone = Microphone()

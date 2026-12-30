@@ -109,7 +109,7 @@ def updated() -> bool:
 
 def follow_updates(hub: Hub, port: int) -> None:
     """Become the server of an installed update. The process stays, so agterm keeps the session and its page."""
-    while not updated() or microphone.on:
+    while not updated() or microphone.unsaved:
         time.sleep(2)
     with hub.view.acting:  # no action of the user in agterm is half done
         log.write("server.updating")

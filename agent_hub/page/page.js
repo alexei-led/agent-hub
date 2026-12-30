@@ -442,7 +442,8 @@ async function closeStale(all) {
   if (n === all.length) note(`Closed ${count(n, "session")}. You can undo this in agterm for a short time.`);
   redraw();
 }
-const shownDrafts = () => (state.drafts || []).filter(mine);
+const shownDrafts = () =>
+  (state.drafts || []).filter((x) => mine(x) && !(speech && x.files?.includes(speech.file)));
 function draftRow(d) {
   const text = oneLine(d.text) || (d.files.every(sound) ? "Voice note without text" : "Image"),
     repository = d.project.split("/").pop();
@@ -905,14 +906,15 @@ async function speak(into, x) {
   speech = mine;
   if (x) decide(x); // autopilot must not answer while the user speaks
   drawVoice();
-  if (await post("listen", {})) Object.assign(mine, { phase: "record", since: Date.now() });
+  const started = await post("listen", whose(x));
+  if (started) Object.assign(mine, { phase: "record", since: Date.now(), file: started.file });
   else speech = null;
   if (into === "new") fill();
   drawVoice();
   while (speech === mine && mine.phase === "record") {
-    if (into === "new" && (!$("new").open || report !== mine.report)) return finishSpeech();
+    if (!shows(mine)) return finishSpeech();
     try {
-      const { on, level } = await (await fetch("/api/level")).json();
+      const { on, level } = await (await fetch(`/api/level?file=${mine.file}`)).json();
       if (!on) return finishSpeech(); // the longest time is over
       mine.levels = [...mine.levels.slice(1), level];
       if (speech === mine && mine.phase === "record") wave();
@@ -927,24 +929,28 @@ async function finishSpeech(cancel = false) {
   if (mine?.phase !== "record") return;
   mine.phase = "text";
   drawVoice();
-  const got = await post("heard", { cancel }),
-    { into, x } = mine,
-    here = into !== "new" || ($("new").open && report === mine.report);
+  const { into, x, file } = mine,
+    got = await post("heard", { file, cancel }),
+    here = shows(mine),
+    // An answer and a report of a fault take only the text.
+    attaches = into === "new" && (!report || !!report.hub),
+    taken = got && !cancel && here && (got.text || attaches);
   speech = null;
-  if (got && !cancel) {
-    if (!here) {
-      await post("later", { text: got.text, files: [got.file] });
-      note("What you said is in Drafts.");
-    } else if (into === "new") setFiles([...attached, got.file]);
-    else if (got.text) post("forget", { file: got.file });
-    else await post("later", { files: [got.file] });
-    if (got.fault && here) note(into === "new" ? got.fault : `${got.fault}. The voice note is in Drafts.`);
+  if (taken) {
+    if (attaches) setFiles([...attached, file]);
+    post("draft", { draft: got.draft, delete: true, keep: attaches });
+    if (got.fault) note(got.fault);
+  } else if (got && !cancel) {
+    note(got.fault ? `${got.fault}. The voice note is in Drafts.` : "What you said is in Drafts.");
   }
-  if (here && got?.text) await correct(mine, got.text);
+  if (taken && got.text) await correct(mine, got.text);
   if (into === "new") fill();
   drawVoice();
   if (here && !x) $("text").focus();
 }
+// The user can close the window or go to a different task at any time.
+const shows = (mine) =>
+  mine.into === "new" ? $("new").open && report === mine.report : !!fieldOf(mine.into);
 // First the text as spoken, and some seconds later the corrected one, if the user did not change it.
 async function correct(mine, said) {
   const { into, x } = mine,
@@ -965,7 +971,7 @@ async function correct(mine, said) {
 // The words go to the account that also gets the text: of the task, or of the agent in the window.
 function whose(x) {
   if (x) return x.id ? { task: x.id } : { session: x.session };
-  if (!setup) return { account: "" };
+  if (!setup) return { account: "", draft: report?.hub };
   const g = guess();
   return { account: g.launch.split(" ")[1] || "", ...places(g), draft: report?.hub };
 }
@@ -974,9 +980,9 @@ function spokenOrNot() {
   writeIn(speech.into, speech.spoken ? speech.said : speech.clean);
   drawVoice();
 }
-// After a change by the user, the marks are not correct any more.
+// After a change by the user, the marks are not correct any more, and a correction comes too late.
 function changed(into) {
-  if (speech?.into !== into || speech.phase !== "done") return;
+  if (speech?.into !== into || speaks(into)) return;
   speech = null;
   drawVoice();
 }
@@ -1744,6 +1750,9 @@ function drawTask() {
 
 function draw(force) {
   if ($("new").open) drawAdvice();
+  // A question can come while the user speaks. Autopilot must not answer it.
+  const heard = speech?.x?.id && state.now.find((x) => x.id === speech.x.id);
+  if (heard) decide(heard);
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
     known = [...other, ...state.now, ...state.sessions],
@@ -1764,7 +1773,7 @@ function draw(force) {
         )
       : [state.trouble]),
   );
-  const list = JSON.stringify([state, rows, find, tab, space, chosen, minute, lost]),
+  const list = JSON.stringify([state, rows, find, tab, space, chosen, minute, lost, speech?.file]),
     task = JSON.stringify([
       shown,
       sent?.text,
@@ -1992,7 +2001,12 @@ async function read() {
     lost = now() - loaded > 3; // an update takes less
   }
   // After an update, but not under the hands of the user: letters outside a field are commands.
-  if (renewed && !$("new").open && !document.activeElement?.matches("input, textarea, select"))
+  if (
+    renewed &&
+    !$("new").open &&
+    (!speech || speech.phase === "done") &&
+    !document.activeElement?.matches("input, textarea, select")
+  )
     return location.reload();
   draw();
 }
@@ -2340,6 +2354,7 @@ function leaves(files) {
   starting = true;
   leaving = report;
   sending = files;
+  changed("new");
   fill();
 }
 function drawFiles() {
@@ -2388,7 +2403,8 @@ async function play(place, name) {
 // Each way to add a file. A sound also gives its words.
 async function attach(send) {
   if (locked()) return;
-  const into = report;
+  const into = report,
+    from = whose();
   coming.push(into);
   fill();
   const got = await send();
@@ -2396,8 +2412,9 @@ async function attach(send) {
   if (!got) return fill();
   if (!$("new").open || report !== into) {
     fill();
-    await post("later", { text: got.text, files: [got.file] });
-    return note("The window closed before the file came. The file is in Drafts.");
+    if (await post("later", { ...from, text: got.text, file: got.file }))
+      note("The window closed before the file came. The file is in Drafts.");
+    return;
   }
   setFiles([...attached, got.file]);
   if (got.fault) note(got.fault);
@@ -2695,7 +2712,7 @@ $("new").oncancel = (e) => {
 $("new").onclose = () => {
   picker = words = "";
   findSimilar("");
-  if (speech?.into === "new" && !speaks("new")) speech = null;
+  changed("new");
   if (report) {
     const { hub, text, files, begun } = report,
       now = $("text").value;

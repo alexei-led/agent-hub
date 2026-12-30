@@ -144,13 +144,14 @@ sequenceDiagram
   end
   Page->>Server: heard
   Server->>Mic: Makes the stop file
+  Server->>Server: Makes a draft with the sound, then the text
   Server-->>Page: Text as spoken
   Page->>Server: correct
   Server->>Claude: Text, names of the repositories
   Claude-->>Page: Corrected text
 ```
 
-A recording ends after 5 minutes, or 60 seconds after the last question for the level. It then becomes a draft. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
+A recording ends after 5 minutes, and the page then asks for its text. If no page asks for the level for 60 seconds, the hub ends the recording. Each recording is a draft before it becomes text. The page takes the text and deletes the draft, thus nothing is lost if the page closes. The draft has the account of its window or task. An update of the hub waits until the draft has its text. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
 
 The models of tinyasr are not in the package. `agent-hub voice --install` downloads them from one commit and compares their SHA-256. The hub operates without them.
 

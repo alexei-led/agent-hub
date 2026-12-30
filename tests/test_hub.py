@@ -1150,31 +1150,55 @@ def recorder(monkeypatch, tmp_path, speech):
     program(tmp_path / "bin", "osascript", script)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     yield microphone
-    if microphone.on:
-        microphone.stop()
+    if microphone.process:
+        microphone.stop(microphone.path.name)
 
 
-def test_the_microphone_records_once_and_only_for_a_page_on_this_mac(hub, recorder, store):
+def test_the_microphone_records_once_and_only_for_its_page_on_this_mac(hub, recorder, store):
     far = {"Host": "127.0.0.1:50000", "Origin": "http://127.0.0.1:50000"}
-    assert hub("POST", "/api/listen", {}, **far)[0] == 409 and not recorder.on
-    assert hub("POST", "/api/listen", {})[0] == 200
+    assert hub("POST", "/api/listen", {}, **far)[0] == 409 and not recorder.process
+    mine = json.loads(hub("POST", "/api/listen", {})[1])
     assert hub("POST", "/api/listen", {})[0] == 409
-    assert json.loads(hub("GET", "/api/level")[1]) == {"on": True, "level": -30}
-    got = json.loads(hub("POST", "/api/heard", {})[1])
-    assert got["text"] == "Fix the export" and files.find(got["file"]).exists() and not recorder.on
-    assert hub("POST", "/api/listen", {})[0] == 200
-    assert json.loads(hub("POST", "/api/heard", {"cancel": True})[1]) == {}
-    assert [path.name for path in files.folder().iterdir()] == [got["file"]]
+    assert json.loads(hub("GET", f"/api/level?file={mine['file']}")[1]) == {"on": True, "level": -30}
+    assert json.loads(hub("GET", "/api/level?file=other")[1])["on"] is False
+    assert hub("POST", "/api/heard", {"file": "other"})[0] == 409 and recorder.process and recorder.unsaved
+    got = json.loads(hub("POST", "/api/heard", mine)[1])
+    assert (got["text"], got["file"]) == ("Fix the export", mine["file"])
+    assert not recorder.process and not recorder.unsaved
+    assert store.draft(got["draft"])["text"] == "Fix the export"  # until the page takes it
+    hub("POST", "/api/draft", {"draft": got["draft"], "delete": True, "keep": True})
+    assert not store.drafts() and files.find(got["file"]).exists()
+    other = json.loads(hub("POST", "/api/listen", {})[1])
+    assert json.loads(hub("POST", "/api/heard", {**other, "cancel": True})[1]) == {}
+    assert [path.name for path in files.folder().iterdir()] == [got["file"]] and not store.drafts()
 
 
-def test_a_recording_without_its_page_becomes_a_draft(hub, recorder, store, monkeypatch):
-    monkeypatch.setattr("agent_hub.microphone.ALONE", 0)
-    assert hub("POST", "/api/listen", {})[0] == 200
+def test_a_recording_is_a_draft_of_its_account_before_it_is_text(hub, recorder, store, accounts, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        voice, "text", lambda _: seen.append((dict(store.drafts()[0]), set(recorder.unsaved))) or "x"
+    )
+    monkeypatch.setattr("agent_hub.microphone.ALONE", 0)  # the page is gone
+    number = store.add_draft("Fix it", space="work")
+    mine = json.loads(hub("POST", "/api/listen", {"draft": number})[1])
     end = time.time() + 10
-    while not store.drafts() and time.time() < end:
+    while recorder.unsaved and time.time() < end:
         time.sleep(0.05)
-    draft = store.drafts()[0]
-    assert (draft["text"], len(json.loads(draft["files"]))) == ("Fix the export", 1)
+    draft, unsaved = seen[0]
+    assert (json.loads(draft["files"]), draft["space"], unsaved) == ([mine["file"]], "work", {mine["file"]})
+    assert store.drafts()[0]["text"] == "x" and not recorder.process
+
+
+def test_a_recorder_that_does_not_get_the_stop_file_ends(hub, recorder, monkeypatch):
+    mine = json.loads(hub("POST", "/api/listen", {})[1])
+    process = recorder.process
+
+    def full(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("agent_hub.microphone.log.append", full)
+    assert hub("POST", "/api/heard", mine)[0] == 409
+    assert process.poll() is not None and not recorder.process and not recorder.unsaved
 
 
 @pytest.mark.parametrize(

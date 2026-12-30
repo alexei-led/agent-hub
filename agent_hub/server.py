@@ -776,21 +776,26 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return {"task": task}
     elif name == "draft":
         if body.get("delete"):
-            files.drop(store.drop_draft(int(body["draft"])))
+            names = store.drop_draft(int(body["draft"]))
+            if not body.get("keep"):  # the window for a new task has them now
+                files.drop(names)
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
             files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
     elif name == "listen":
         voice.ready()  # not after the user spoke
-        microphone.start(left(store.path))
+
+        def left(name: str) -> None:
+            with closing(Store(store.path)) as own:
+                heard(own, name)
+
+        return {"file": microphone.start(place(store, config.load(), body), left)}
     elif name == "heard":
-        got = microphone.stop()
-        if body.get("cancel"):
-            files.drop([got])
-            return {}
-        return receive(got)
+        return heard(store, str(body["file"]), bool(body.get("cancel")))
     elif name == "later":
-        later(store, str(body.get("text") or ""), [str(file) for file in body.get("files") or []])
+        # The window for a new task closed before its file came.
+        project, space = place(store, config.load(), body)
+        store.add_draft(str(body.get("text") or ""), project, space, files=[str(body["file"])])
     elif name == "correct":
         return corrected(store, body)
     elif name == "forget":
@@ -851,32 +856,45 @@ def number(asked: Any) -> int:
     return task if isinstance(task, int) else 0
 
 
-def later(store: Store, text: str, names: list[str]) -> None:
-    """What the user said or attached for a window that is not open any more."""
-    store.add_draft(text, files=names)
+def account_of(store: Store, body: dict[str, Any]) -> str:
+    """The account of the task or the session that the user answers."""
+    if body.get("task"):
+        return store.task(int(body["task"]))["account"] or ""
+    node = term.sessions().get(str(body["session"]), {})
+    pane = next((one["paneID"] for one in node.get("surfaces", []) if one["kind"] == "left"), "")
+    agent = store.agent_in(pane)
+    return agent.account if agent else ""
 
 
-def left(path: Path) -> Callable[[str], None]:
-    """What to do with a recording whose page is gone."""
+def place(store: Store, accounts: config.Config, body: dict[str, Any]) -> tuple[str, str]:
+    """The project and the account of a draft, so that private work stays private there."""
+    if body.get("task") or body.get("session"):
+        return "", account_of(store, body)
+    project = store.draft(int(body["draft"]))["project"] if body.get("draft") else ""
+    return project, min(reserved(store, accounts, body), default="")
 
-    def keep(name: str) -> None:
+
+def heard(store: Store, name: str, cancel: bool = False) -> dict[str, Any]:
+    """The recording is a draft first, and the page takes it from there: the page can be gone at any time."""
+    where = microphone.stop(name)
+    try:
+        if cancel:
+            files.drop([name])
+            return {}
+        draft = store.add_draft("", *where, files=[name])
         got = receive(name)
-        with closing(Store(path)) as store:
-            later(store, got.get("text", ""), [name])
-
-    return keep
+        if got.get("text"):
+            store.edit_draft(draft, got["text"], [name], [name])
+        return {**got, "draft": draft}
+    finally:
+        microphone.unsaved.discard(name)
 
 
 def corrected(store: Store, body: dict[str, Any]) -> dict[str, Any]:
     """The words of the user go to Claude on the account that also gets the text itself, and to no other one."""
     accounts, text = config.load(), str(body["text"])
-    if body.get("task"):
-        account = store.task(int(body["task"]))["account"]
-    elif body.get("session"):
-        node = term.sessions().get(str(body["session"]), {})
-        pane = next((one["paneID"] for one in node.get("surfaces", []) if one["kind"] == "left"), "")
-        agent = store.agent_in(pane)
-        account = agent.account if agent else ""
+    if body.get("task") or body.get("session"):
+        account = account_of(store, body)
     else:
         account = str(body["account"])
         if reserved(store, accounts, body) - {account}:
@@ -1049,7 +1067,7 @@ def server(store: Store, port: int = PORT) -> Hub:
                     query = {key: values[0] for key, values in parse_qs(address.query).items()}
                     value = lists[address.path](**query)
                 elif address.path == "/api/level":
-                    return self._json(200, microphone.listen())
+                    return self._json(200, microphone.listen(parse_qs(address.query).get("file", [""])[0]))
                 elif address.path == "/api/start":
                     value = where(config.load())
                 else:

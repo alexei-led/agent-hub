@@ -67,6 +67,13 @@ def ending(data: bytes) -> str:
     return ""
 
 
+def fresh(kind: str) -> Path:
+    """The path of a new file. Old files go."""
+    folder().mkdir(parents=True, exist_ok=True, mode=0o700)
+    log.prune(folder(), DAYS)
+    return folder() / f"{secrets.token_hex(16)}.{kind}"
+
+
 def keep(data: bytes) -> str:
     """The name of the new file. Agents do not read the HEIC of an iPhone, so it becomes a JPEG."""
     kind = ending(data)
@@ -74,9 +81,7 @@ def keep(data: bytes) -> str:
         raise HubError("this is not an image or a sound that the hub knows")
     if len(data) > MOST:
         raise HubError(f"the file is larger than {MOST >> 20} MB")
-    folder().mkdir(parents=True, exist_ok=True, mode=0o700)
-    log.prune(folder(), DAYS)
-    path = folder() / f"{secrets.token_hex(16)}.{kind}"
+    path = fresh(kind)
     log.append(path, "")  # with the rights for the user only
     path.write_bytes(data)
     if kind != "heic":
