@@ -979,7 +979,9 @@ async function finishSpeech(cancel = false) {
   await corrected;
   if (into === "new" && !picker) fill();
   drawVoice();
-  if (taken && got.text && into === "new" && shows(mine) && !speaks("new") && asksAlone()) askRouter();
+  const same = [mine.said, mine.clean].includes($("text").value); // the user did not write in the meantime
+  if (taken && got.text && into === "new" && shows(mine) && same && solo() && !routing && asksAlone())
+    askRouter();
 }
 // The hub has its own draft of the recording until the text is safe: here, or in the draft in the window.
 async function took({ into }, draft) {
@@ -1019,6 +1021,7 @@ function whose(x) {
   return { account: g.launch.split(" ")[1] || "", ...places(g), draft: report?.hub };
 }
 function spokenOrNot() {
+  if (speech.into === "new") rejoin();
   speech.spoken = !speech.spoken;
   writeIn(speech.into, speech.spoken ? speech.said : speech.clean);
   drawVoice();
@@ -2168,6 +2171,8 @@ $("find").onkeydown = (e) => {
 
 // One text for all: work, an answer or a question. The router divides it into pieces, and each goes to its place.
 // "to" is new, task, all, skip, or empty: the user must select. "over" has the settings that the user changed.
+// The question that a task asks now, or 0. A piece keeps the one that the user saw.
+const asksNow = (id) => state.now.find((x) => x.id === id)?.question?.id || 0;
 const blank = () => ({ to: "new", over: {}, pilot: false });
 let setup = null,
   pieces = [blank()], // one piece has its text in the field, and more pieces have their own
@@ -2298,7 +2303,7 @@ function choices(g) {
             text: x.question ? `Answer: ${asked1(x)}` : x.title,
             why: x.question ? x.title : where(x),
             on: p.to === "task" && p.task === x.id,
-            run: go({ to: "task", task: x.id }),
+            run: go({ to: "task", task: x.id, asked: x.question?.id || 0 }),
           })),
         ...(typed ? names : near.filter(named).slice(0, 3)).slice(0, 8).map((name) => ({
           text: `New task in ${name}`,
@@ -2359,7 +2364,9 @@ function closePicker() {
   fill();
   // The user continues to write. On a touch screen, the focus in a field opens the keyboard.
   const back = was === "place" ? $("places").querySelectorAll(".tag")[nth] : null;
-  (back || (touch.matches ? $("chips").querySelector(`[data-field="${was}"]`) : $("text")))?.focus();
+  (
+    back || (touch.matches || !solo() ? $("chips").querySelector(`[data-field="${was}"]`) : $("text"))
+  )?.focus();
 }
 function drawPicker() {
   const g = guess(),
@@ -2463,9 +2470,14 @@ function aim(p) {
 }
 // An answer that cannot be undone does not go out with other texts, behind one button.
 const guarded = (p) => p.to === "task" && state.now.find((x) => x.id === p.task && x.question?.guarded);
+const moved = (p) => p.to === "task" && asksNow(p.task) !== (p.asked || 0);
+// Two phrases for one task go to it together.
+const targets = () =>
+  new Set(pieces.filter(lives).map((p, i) => (p.to === "task" ? p.task : `new ${i}`))).size;
 function stuck() {
   if (!pieces.some(lives)) return "Nothing goes out.";
   if (pieces.some((p) => !p.to)) return solo() ? "Select a place." : "Select a place for each phrase.";
+  if (pieces.some(moved)) return "The question of a task changed. Look at it again.";
   if (pieces.some(guarded)) return "One answer cannot be undone. Give it in its task.";
   if (pieces.some((p) => lives(p) && !textOf(p).trim())) return "One phrase is empty.";
   return pieces.filter((p) => p.to === "new").map((p) => guess(p).fault)[0] || "";
@@ -2477,6 +2489,7 @@ function routerOf() {
     secret = setup.private.includes(report?.space) ? report.space : g.told && g.only;
   if (report && !report.hub) return "";
   if (secret) return has(secret) ? secret : "";
+  if (!g.told && setup.private.includes(space)) return has(space) ? space : "";
   return [g.told && g.home, space, g.home, Object.keys(state.router || {})[0]].find(has) || "";
 }
 const ready = () => {
@@ -2484,9 +2497,13 @@ const ready = () => {
   return !!account && !state.router[account].why;
 };
 // After dictation the text goes to the router without a push, but not to an account that is only a guess.
-const asksAlone = () => ready() && !byHand && [space, guess(pieces[0]).home].includes(routerOf());
+const asksAlone = () => {
+  const g = guess(pieces[0]);
+  return ready() && !byHand && (state.spaces.length < 2 || [space, g.told && g.home].includes(routerOf()));
+};
 const reads = () => !!routing && routing.into === report && !routing.done && !routing.late;
-const placed = () => byHand || !solo() || !!routing?.done || !ready();
+const replied = () => !!routing?.done && !routing.parts; // an answer, and nothing to send
+const placed = () => byHand || !solo() || !!routing?.parts || !ready();
 function fill() {
   if (!setup || !$("new").open) return;
   nth = Math.min(nth, pieces.length - 1);
@@ -2528,6 +2545,7 @@ function fill() {
   $("text").parentNode.hidden = !solo();
   const why = shown ? stuck() : "",
     live = pieces.filter(lives),
+    count = targets(),
     held = starting || receiving() > 0 || speaks("new"),
     voice = attached.some(sound) && live.some((p) => p.to === "new");
   $("plan").className = why ? "bad" : "dim";
@@ -2545,13 +2563,15 @@ function fill() {
   $("start").replaceChildren(
     reads()
       ? "Finds the places…"
-      : !shown && ready()
-        ? "Next "
-        : live.length > 1
-          ? `Send to ${live.length} places `
-          : live[0]?.to === "new"
-            ? "Start "
-            : "Send ",
+      : replied() && text === routing.text
+        ? "Done "
+        : !shown && ready()
+          ? "Next "
+          : count > 1
+            ? `Send to ${count} places `
+            : live[0]?.to === "new"
+              ? "Start "
+              : "Send ",
     reads() ? "" : kbd("⌘↵"),
   );
   drawFiles();
@@ -2579,7 +2599,8 @@ function drawPlaces(shown) {
   const look = JSON.stringify([
     shown,
     nth,
-    pieces.map((p) => [shown && aim(p), p.ways, !!guarded(p), p.to]),
+    pieces.map((p) => [shown && aim(p), p.ways, !!guarded(p), p.to, moved(p)]),
+    starting,
     solo(),
     routing?.left,
   ]);
@@ -2588,7 +2609,8 @@ function drawPlaces(shown) {
   $("places").dataset.drawn = look;
   const field = document.activeElement?.dataset?.piece,
     cursor = field && [document.activeElement.selectionStart, document.activeElement.selectionEnd],
-    tagged = document.activeElement?.matches(".tag") && nth;
+    active = document.activeElement,
+    tagged = [...$("places").querySelectorAll(".tag")].indexOf(active);
   $("new").querySelector("form").append($("settings"), $("picks")); // out of the rows that go
   const rows = !shown
     ? []
@@ -2603,6 +2625,7 @@ function drawPlaces(shown) {
             {
               type: "button",
               class: "tag",
+              disabled: starting,
               "aria-label": `${name}. Change the place`,
               onclick: () => pick("place", i),
             },
@@ -2614,6 +2637,7 @@ function drawPlaces(shown) {
               {
                 rows: 1,
                 "data-piece": i,
+                readonly: starting,
                 "aria-label": `Text for: ${name}`,
                 oninput: (e) => {
                   p.text = e.target.value;
@@ -2623,11 +2647,11 @@ function drawPlaces(shown) {
               },
               p.text,
             ),
-          (under || stop || (!p.to && p.ways)) &&
+          (under || stop || moved(p) || (!p.to && p.ways)) &&
             el(
               "p",
               { class: "under" },
-              under,
+              !moved(p) && under,
               p.to === "new" &&
                 under &&
                 button(
@@ -2639,6 +2663,17 @@ function drawPlaces(shown) {
                     fill();
                   },
                   "Change",
+                ),
+              moved(p) && "The question of this task changed. ",
+              moved(p) &&
+                button(
+                  "plain",
+                  () => {
+                    p.asked = asksNow(p.task);
+                    keep();
+                    fill();
+                  },
+                  "Send it there anyway",
                 ),
               stop && "This cannot be undone. ",
               stop && button("plain", () => answerThere(p, stop), "Open the task and answer"),
@@ -2672,7 +2707,8 @@ function drawPlaces(shown) {
   if (again) {
     again.focus();
     again.setSelectionRange(...cursor);
-  } else if (tagged !== false && !picker) rows[tagged]?.querySelector(".tag")?.focus();
+  } else if (tagged >= 0 && !picker) rows[tagged]?.querySelector(".tag")?.focus();
+  else if (active?.isConnected && $("new").contains(active)) active.focus(); // it moved with the settings
 }
 const sound = (name) => /\.(m4a|wav|mp3|caf|aiff)$/.test(name);
 function setFiles(names) {
@@ -2756,6 +2792,7 @@ async function attach(send) {
   setFiles([...attached, got.file]);
   if (got.fault) note(got.fault);
   if (!got.text) return;
+  if (!solo() || routing) rejoin(); // the router did not see these words
   $("text").value = [$("text").value.trimEnd(), got.text].filter(Boolean).join("\n");
   $("text").oninput();
 }
@@ -2821,7 +2858,7 @@ function drawAdvice() {
               ),
             ]
           : routing?.late
-            ? [say("The router did not answer. Select the place yourself."), show]
+            ? [say("The router did not answer. Select the place yourself."), myself, show]
             : !solo()
               ? []
               : !text
@@ -2852,7 +2889,6 @@ function replyParts() {
   const ids = [...routing.reply.matchAll(/(?:task|задач\p{L}*|משימה|#)\s*#?(\d+)/giu)].map((m) => +m[1]),
     tasks = [...new Set(ids)].map((id) => state.now.find((x) => x.id === id)).filter(Boolean);
   return [
-    el("strong", null, oneLine(routing.text)),
     markdown(routing.reply),
     tasks.length > 0 &&
       el(
@@ -2881,11 +2917,17 @@ function dropRouting() {
   keep();
   fill();
 }
+// All words, as the user corrected them.
+const allWords = () =>
+  solo()
+    ? $("text").value
+    : routing && pieces.every((p) => p.text === p.first)
+      ? routing.text
+      : pieces.map((p) => p.text).join("\n");
 // All pieces are one text again.
 function rejoin() {
   if (!solo()) {
-    const same = pieces.every((p) => p.text === p.first);
-    $("text").value = same ? routing.text : pieces.map((p) => p.text).join("\n");
+    $("text").value = allWords();
     if (!report) saved("new", $("text").value);
   }
   pieces = [solo() ? pieces[0] : blank()];
@@ -2893,13 +2935,19 @@ function rejoin() {
   settings = byHand = false;
   dropRouting();
 }
+function doneReading() {
+  $("text").value = "";
+  if (!report) saved("new", "");
+  routing = null;
+  $("new").close();
+}
 async function askRouter() {
   const text = $("text").value.trim(),
     g = guess(pieces[0]),
     // The answer to a question of the router is in the changed text, so the same text can go again.
     input = { text, at: now(), into: report };
   if (!text || starting || receiving() || speaks("new")) return;
-  changed("new"); // a correction that comes later would change the text under the router
+  if (speech?.phase === "correct") changed("new"); // it would change the text under the router
   routing = input;
   byHand = settings = false;
   picker = "";
@@ -2913,9 +2961,10 @@ async function askRouter() {
     files: attached,
     draft: report?.hub,
   });
-  if (routing !== input) return;
   if (got) input.id = got.input;
-  else {
+  else input.late = true; // it can wait behind a draft that is open now
+  if (routing !== input) return;
+  if (!got) {
     routing = null;
     byHand = true; // the note says why the router cannot do it
   }
@@ -2929,14 +2978,18 @@ async function startRouter(account) {
 const placeOf = (way) =>
   way.to === "new"
     ? { ...blank(), over: way.name ? { project: way.name } : {} }
-    : { ...blank(), to: way.to, task: way.task, title: way.title };
+    : { ...blank(), to: way.to, task: way.task, title: way.title, asked: asksNow(way.task) };
 // The answer of the router can come while the line is closed.
 function settle() {
-  if (!routing?.id || routing.done || routing.into !== report) return;
-  const got = state.inputs.find((one) => one.id === routing.id);
+  if (!routing || routing.done || routing.into !== report) return;
+  const got = routing.id && state.inputs.find((one) => one.id === routing.id);
   if (!got) {
     routing.late ||= now() - routing.at > 60;
     return;
+  }
+  if ($("text").value.trim() !== routing.text) {
+    routing = null; // the answer is about words that changed
+    return keep();
   }
   const { text } = routing,
     found = got.parts
@@ -2952,7 +3005,8 @@ function settle() {
     long = got.reply ? [] : got.rest.filter((one) => one.length > 15 && one.includes(" "));
   Object.assign(routing, {
     done: true,
-    late: false,
+    late: !found.length && !got.reply,
+    parts: found.length,
     reply: got.reply,
     left: got.rest.filter((one) => !long.includes(one)),
   });
@@ -2964,18 +3018,14 @@ function settle() {
       (a, b) => text.indexOf(a.text) - text.indexOf(b.text),
     );
     if (solo() && pieces[0].to === "all") pieces[0].to = "";
-  } else {
-    // A question to the router is answered. The next text can come.
-    pieces = [blank()];
-    $("text").value = "";
-    if (!report) saved("new", "");
   }
   // One piece stays in the field, with all the words of the user.
   keep();
   markDraft();
 }
 function answerThere(p, x) {
-  drafts[`${key(x)}/0`] = textOf(p).trim();
+  const field = `${key(x)}/0`;
+  drafts[field] = [drafts[field], textOf(p).trim()].filter(Boolean).join("\n");
   saved("drafts", JSON.stringify(drafts));
   if (solo()) {
     $("text").value = "";
@@ -2985,6 +3035,7 @@ function answerThere(p, x) {
   } else p.to = "skip";
   keep();
   goTo(key(x));
+  draw(true);
 }
 // The hub sends the text now. What the user wrote after that stays.
 function handedOver(found, text, files) {
@@ -3000,7 +3051,10 @@ function handedOver(found, text, files) {
   if (same) saved("new", "");
   if (report) {
     report.kept.attached = rest;
-    if (same) Object.assign(report.kept, { pieces: [blank()], routing: null, byHand: false });
+    if (!same) return;
+    const empty = { pieces: [blank()], routing: null, byHand: false };
+    Object.assign(report.kept, empty);
+    saved("pieces", JSON.stringify(empty));
     return;
   }
   attached = rest;
@@ -3015,15 +3069,17 @@ async function sendAll() {
   const found = report, // the user can close the line before the reply, and open it again
     text = $("text").value,
     files = attached,
-    was = { text, pieces, routing, byHand, files },
     common = pieces.filter((p) => p.to === "all").map((p) => p.text.trim()),
-    parts = pieces.filter(lives).map((p) => {
-      const words = [textOf(p).trim(), ...common].join("\n\n"),
-        x = state.now.find((y) => y.id === p.task);
+    live = pieces.filter(lives),
+    first = live.filter((p, i) => p.to !== "task" || live.findIndex((q) => q.task === p.task) === i),
+    parts = first.map((p) => {
+      const group = p.to === "task" ? live.filter((q) => q.task === p.task) : [p],
+        words = [...group.map((q) => textOf(q).trim()), ...common].join("\n\n"),
+        part = group.map((q) => q.n).filter((n) => n !== undefined);
       if (p.to === "task")
-        return x?.question
-          ? { do: "answer", task: p.task, question: x.question.id, text: words, part: p.n }
-          : { do: "add", task: p.task, text: words, part: p.n };
+        return p.asked
+          ? { do: "answer", task: p.task, question: p.asked, text: words, part }
+          : { do: "add", task: p.task, text: words, part };
       const g = guess(p);
       saved(`launch ${g.home || ""}`, g.launch);
       if (!found) saved("project", g.project);
@@ -3037,9 +3093,10 @@ async function sendAll() {
         workers: g.workers,
         autopilot: p.pilot,
         goal: found?.goal,
-        part: p.n,
+        part,
       };
-    });
+    }),
+    was = { text: allWords(), pieces, routing, byHand, files, where: whereOf(parts) };
   leaves(files);
   const got = await post("send", { input: routing?.id, parts, files, draft: found?.hub, seen: found?.files });
   starting = false;
@@ -3051,14 +3108,31 @@ async function sendAll() {
   else fill();
   drawLine();
 }
+// Whose work the parts are, so that a draft of them stays private.
+function whereOf(parts) {
+  const known = [...state.now, ...other],
+    secret = parts.find((p) => setup?.private.includes(known.find((x) => x.id === p.task)?.space)),
+    all = [...new Set(parts.flatMap((p) => (p.project ? [p.project, ...(p.also || [])] : [])))];
+  return secret ? { task: secret.task } : { project: all[0] || "", also: all.slice(1) };
+}
 async function takeBack(id) {
+  if (!setup) await choosing;
   const body = await post("unsend", { id });
   if (!body) return;
-  if (body.draft) return note("The text is in Drafts again.");
-  const was = outgoing[id] || { text: body.parts.map((p) => p.text).join("\n\n"), files: body.files || [] };
+  const was = outgoing[id] || {
+    text: body.parts.map((p) => p.text).join("\n\n"),
+    files: body.files || [],
+    where: whereOf(body.parts),
+  };
+  if (body.draft) {
+    const words = { draft: body.draft, text: was.text, files: was.files, seen: body.seen || [] };
+    if (await post("draft", words)) note("The text is in Drafts again.");
+    return;
+  }
   if ($("new").open || $("text").value.trim() || attached.length) {
     // The next text is in the line already.
-    if (await post("later", { text: was.text, files: was.files })) note("The text is in Drafts.");
+    if (await post("later", { ...was.where, text: was.text, files: was.files }))
+      note("The text is in Drafts.");
     return;
   }
   $("text").value = was.text;
@@ -3221,7 +3295,7 @@ function drawSimilar(tasks) {
                 class: "link",
                 "aria-label": `Send the text to: ${x.title}`,
                 onclick: () => {
-                  Object.assign(pieces[0], { to: "task", task: x.id, title: x.title });
+                  Object.assign(pieces[0], { to: "task", task: x.id, title: x.title, asked: asksNow(x.id) });
                   keep();
                   fill();
                   redraw();
@@ -3264,6 +3338,7 @@ function compose(found) {
   }
   settings = false;
   nth = 0;
+  delete $("places").dataset.drawn; // the rows of the last text edit its pieces
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
   drawVoice();
@@ -3317,13 +3392,12 @@ $("new").oncancel = (e) => {
 };
 $("new").onclose = () => {
   picker = words = "";
-  if (routing?.reply && !$("text").value.trim()) routing = null; // the user read the answer
   keep();
   findSimilar("");
   changed("new");
   if (report) {
     const { hub, text, files, begun } = report,
-      now = $("text").value;
+      now = allWords();
     // An empty field does not delete the draft: "Delete" in the list does.
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
       unsaved[hub] = { text: now, files: attached };
@@ -3339,9 +3413,12 @@ $("new").onclose = () => {
   redraw();
   if (history.state?.dialog) history.back();
 };
-$("new").querySelector("form").onsubmit = (e) => {
+$("new").querySelector("form").onsubmit = async (e) => {
   e.preventDefault();
+  if (!setup) await choosing; // the user was faster than the list of repositories
   if ($("start").disabled) return;
+  if (replied() && $("text").value.trim() === routing.text) return doneReading();
+  if (placed() && stuck()) return fill(); // the state changed after the last drawing
   if (placed()) sendAll();
   else askRouter();
 };
@@ -3368,6 +3445,7 @@ $("keys").onclick = () => $("help").showModal();
 addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.metaKey && $("new").open) {
     e.preventDefault();
+    if (e.repeat) return;
     return $("new").querySelector("form").requestSubmit();
   }
   if ($("new").open) {

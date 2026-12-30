@@ -6,7 +6,7 @@ One page for all the tasks of your coding agents. You start tasks, answer questi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/page-dark.png">
-  <img src="docs/page-light.png" alt="The list of tasks, and one task with its goal, its decisions, answers and recommendations">
+  <img src="docs/page-light.png" alt="The list of tasks, one task with its question, and one text whose phrases go to three places">
 </picture>
 
 It operates with Claude Code and Pi in [agterm](https://agterm.com), on your Mac only.

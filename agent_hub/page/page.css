@@ -1243,7 +1243,7 @@ dialog .titlebar {
   border-top: 1px solid var(--line);
 }
 #similar:empty,
-#picks:not([hidden]) ~ #similar {
+#new:has(#picks:not([hidden])) #similar {
   display: none;
 }
 #advice {
@@ -1354,7 +1354,7 @@ input[type="checkbox"] {
     min-height: 40px;
   }
   /* The choices need the height that the keyboard leaves. */
-  #picks:not([hidden]) ~ #send {
+  #new:has(#picks:not([hidden])) #send {
     position: static;
   }
   /* Safari enlarges the page for a field with smaller text. */
@@ -1425,6 +1425,7 @@ input[type="checkbox"] {
     text-align: center;
   }
   kbd,
+  #say small,
   #keys {
     display: none;
   }

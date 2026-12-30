@@ -4,7 +4,7 @@ Install agent-hub [as the README shows](../README.md#install).
 
 ## Page
 
-![The list of tasks and one task with three decisions](page-light.png)
+![One text goes to a task, to a new task and to a question. The list and the open task stay in sight](page-light.png)
 
 The left side is the list of tasks. The right side is one task, with all that you must know to decide:
 
@@ -108,6 +108,8 @@ The line at the bottom of the page takes all: work, an answer to an agent, a que
 - **Not sent** is a phrase for which the router found no place. Push it to select one.
 - **Where does it go?** The router is not sure. Push one of its two places, or select a different one.
 - **An answer** goes to the open question of a task. If the agent marked the question because it cannot be undone, the hub does not send the answer with other texts: "Open the task and answer" puts your words there.
+- **A question to the router** gets its answer above your text. "Done" clears both. Or change the text and push "Next".
+- **The question of this task changed** shows when an agent asks something new while you look. The hub sends nothing there until you push "Send it there anyway".
 - **Later**, or `Esc`, closes the text and keeps it, also while the router reads. The line then shows it with an orange dot.
 
 If a text cannot go to its place, the page says why and the text is in "Drafts". The page can close after "Send".

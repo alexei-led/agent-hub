@@ -592,11 +592,14 @@ def where(accounts: config.Config) -> dict[str, Any]:
         used, names = workspaces()
     except term.TerminalError:
         used, names = {}, []
-    for name, path in accounts.names().items():
+    names_of = accounts.names()
+    with ThreadPoolExecutor() as pool:  # git says the owner of each repository
+        owners = list(pool.map(lambda path: accounts.owner(str(path), []), names_of.values()))
+    for (name, path), owner in zip(names_of.items(), owners):
         projects[name] = {
             "path": str(path),
             "name": name,
-            "space": accounts.owner(str(path), []),
+            "space": owner,
             "workspace": used.get(str(path), path.name),
         }
     return {
@@ -834,20 +837,20 @@ def judge(store: Store, accounts: config.Config, number: int | None, part: dict[
     asked = store.db.execute("select * from input where id=?", (number,)).fetchone() if number else None
     if not asked:
         return
-    parts, nth = json.loads(asked["parts"]), part.get("part")
-    if not isinstance(nth, int) or not 0 <= nth < len(parts):
-        return
+    parts = json.loads(asked["parts"])
+    mine = [n for n in part.get("part") or [] if isinstance(n, int) and 0 <= n < len(parts)]
     chosen = f"task {part['task']}"
     if part["do"] == "begin":
         names = {str(path): name for name, path in accounts.names().items()}
         owner = accounts.owner(part["project"], [])
         secret = accounts.private(owner) and owner != asked["account"]
         chosen = "new" if secret else f"new {names.get(part['project'], '')}"
-    ways = [
-        f"task {way['task']}" if way["to"] == "task" else f"new {way.get('name', '')}"
-        for way in parts[nth]["ways"]
-    ]
-    store.judge(asked["account"], parts[nth]["text"], " or ".join(map(str.strip, ways)), chosen.strip())
+    for nth in mine:  # two phrases for one task go out as one
+        ways = [
+            f"task {way['task']}" if way["to"] == "task" else f"new {way.get('name', '')}"
+            for way in parts[nth]["ways"]
+        ]
+        store.judge(asked["account"], parts[nth]["text"], " or ".join(map(str.strip, ways)), chosen.strip())
 
 
 def type_in(store: Store, session: str, text: str, new: bool = False) -> None:

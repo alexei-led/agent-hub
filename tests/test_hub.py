@@ -1558,8 +1558,8 @@ def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, mo
         "",
     )
     parts = [
-        {"do": "answer", "task": asks, "question": question, "text": "Yes", "part": 0},
-        {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": 1},
+        {"do": "answer", "task": asks, "question": question, "text": "Yes", "part": [0]},
+        {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": [1]},
         {"do": "add", "task": gone, "text": "Fix it"},
     ]
     code, reply = hub("POST", "/api/send", {"input": number, "parts": parts, "files": []})
@@ -1663,7 +1663,7 @@ def test_the_router_does_not_learn_a_private_name(store, accounts, tmp_path, mon
     monkeypatch.setattr(Config, "folders_with_code", lambda _: folders)
     number = store.ask_router("personal", "S20", "Fix it")
     store.routed(number, "S20", *router.divide("Fix it", "new: Fix it"), "")
-    monkey = {"do": "begin", "project": str(tmp_path / "local/secret"), "part": 0, "task": 1}
+    monkey = {"do": "begin", "project": str(tmp_path / "local/secret"), "part": [0], "task": 1}
     judge(store, accounts, number, monkey)
     judge(store, accounts, number, {**monkey, "project": str(tmp_path / "code/app")})
     assert [row["chosen"] for row in store.db.execute("select chosen from verdict")] == ["new", "new app"]
