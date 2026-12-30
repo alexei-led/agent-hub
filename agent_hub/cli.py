@@ -81,7 +81,7 @@ def neighbours(store: Store, agent: Agent) -> str:
         return ""
     try:
         accounts, running = config.load(), term.sessions()
-    except (HubError, term.TerminalError):
+    except (HubError, term.TerminalError, ValueError, KeyError, TypeError):  # the last three: a bad tree
         return ""  # the report is stored, so it must not fail now; the next one looks again
     others = [
         row
