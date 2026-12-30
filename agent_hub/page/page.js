@@ -35,7 +35,7 @@ const DAY = 8, // finished tasks of a day before "Show more"
   DAYS = 14,
   UNDO = 10, // seconds to take a drop back
   STALE = 4 * 3600; // a session without a task that is this long idle
-let state = { now: [], drafts: [], routes: [], router: {}, sessions: [], trouble: "", spaces: [] },
+let state = { now: [], drafts: [], routes: [], router: {}, sessions: [], trouble: "", spaces: [], port: 0 },
   tag = "",
   loaded = 0, // when the server answered
   lost = false,
@@ -800,6 +800,218 @@ const option = (n, text, why, run, { primary, pressed, recommended } = {}) =>
     el("strong", null, text, recommended && el("em", null, "Recommended")),
     why && el("small", null, inline(why)),
   );
+// The microphone. The hub records on its Mac, so there is one recording at a time: speech.
+// phase: wait, record, text (from the sound), correct (by Claude), done.
+let speech = null;
+const canSpeak = () => `${state.port}` === location.port; // a page on an iPhone has a different port
+const speaks = (into) => speech?.into === into && ["wait", "record", "text"].includes(speech.phase);
+const fieldOf = (into) =>
+  into === "new" ? $("text") : document.querySelector(`[data-draft="${CSS.escape(into)}"]`);
+const written = (into) => (into === "new" ? $("text").value : drafts[into] || "");
+function writeIn(into, text) {
+  const field = fieldOf(into);
+  if (field) field.value = text;
+  if (into === "new") {
+    if (!report) saved("new", text);
+    markDraft();
+    fill();
+  } else {
+    drafts[into] = text;
+    saved("drafts", JSON.stringify(drafts));
+  }
+}
+const SIGN = {
+  mic: "M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21",
+  stop: "M8 8h8v8H8z",
+};
+function sign(name) {
+  const make = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag),
+    svg = make("svg"),
+    path = make("path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", SIGN[name]);
+  svg.append(path);
+  return svg;
+}
+// What stands next to the button in each phase.
+function voiceParts(mine, into) {
+  const say = (words, works) => el("span", { class: `say${works ? " works" : ""}`, role: "status" }, words);
+  switch (mine?.phase) {
+    case "wait":
+      return [say("Opens the microphone", true)];
+    case "record":
+      return [
+        el("span", { class: "wave", "aria-hidden": "true" }, ...mine.levels.map(() => el("i"))),
+        el("span", { class: "clock" }),
+        button("link", () => finishSpeech(true), "Cancel"),
+      ];
+    case "text":
+      return [say("Makes text on this Mac", true)];
+    case "correct":
+      return [say("Claude corrects names and removes “um”", true)];
+    case "done":
+      return [
+        say(mine.spoken ? "This is what you said." : "Corrected words have a mark."),
+        button("link", spokenOrNot, mine.spoken ? "Corrected" : "As spoken"),
+      ];
+    default:
+      return into === "new" ? [say("Push, speak, push again.")] : [];
+  }
+}
+// x is the task of an answer, and nothing for a new task.
+function voiceBar(node, into, x) {
+  const mine = speech?.into === into ? speech : null,
+    on = mine?.phase === "record";
+  node.hidden = !canSpeak();
+  node.classList.toggle("active", !!mine);
+  node.replaceChildren(
+    el(
+      "button",
+      {
+        type: "button",
+        class: `mic${on ? " on" : ""}`,
+        "aria-label": on ? "Stop, and make the text" : "Speak",
+        title: on ? "Stop" : "Speak",
+        disabled: !on && !!speech && speaks(speech.into),
+        onclick: () => (on ? finishSpeech() : speak(into, x)),
+      },
+      sign(on ? "stop" : "mic"),
+    ),
+    ...voiceParts(mine, into),
+  );
+  if (on) wave(node);
+}
+function drawVoice() {
+  for (const node of document.querySelectorAll("[data-voice]")) voiceBar(node, node.dataset.voice, node.task);
+  for (const node of document.querySelectorAll(".ink")) ink(node);
+}
+function wave(node = document.querySelector(".mic.on")?.parentNode) {
+  if (!node) return;
+  const seconds = Math.floor((Date.now() - speech.since) / 1000);
+  node.querySelector(".clock").textContent =
+    `${Math.floor(seconds / 60)}:${`${seconds % 60}`.padStart(2, "0")}`;
+  node.querySelectorAll(".wave i").forEach((bar, i) => {
+    bar.style.height = `${Math.min(100, Math.max(8, (speech.levels[i] + 55) * 2))}%`; // from -55 dB
+  });
+}
+function speakNew() {
+  compose();
+  speak("new");
+}
+async function speak(into, x) {
+  if (speech && speaks(speech.into)) return;
+  const mine = { into, x, report, phase: "wait", levels: Array(40).fill(-60) };
+  speech = mine;
+  if (x) decide(x); // autopilot must not answer while the user speaks
+  drawVoice();
+  if (await post("listen", {})) Object.assign(mine, { phase: "record", since: Date.now() });
+  else speech = null;
+  if (into === "new") fill();
+  drawVoice();
+  while (speech === mine && mine.phase === "record") {
+    if (into === "new" && (!$("new").open || report !== mine.report)) return finishSpeech();
+    try {
+      const { on, level } = await (await fetch("/api/level")).json();
+      if (!on) return finishSpeech(); // the longest time is over
+      mine.levels = [...mine.levels.slice(1), level];
+      if (speech === mine && mine.phase === "record") wave();
+    } catch {
+      // Without a page that asks, the hub makes a draft from the recording.
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+}
+async function finishSpeech(cancel = false) {
+  const mine = speech;
+  if (mine?.phase !== "record") return;
+  mine.phase = "text";
+  drawVoice();
+  const got = await post("heard", { cancel }),
+    { into, x } = mine,
+    here = into !== "new" || ($("new").open && report === mine.report);
+  speech = null;
+  if (got && !cancel) {
+    if (!here) {
+      await post("later", { text: got.text, files: [got.file] });
+      note("What you said is in Drafts.");
+    } else if (into === "new") setFiles([...attached, got.file]);
+    else if (got.text) post("forget", { file: got.file });
+    else await post("later", { files: [got.file] });
+    if (got.fault && here) note(into === "new" ? got.fault : `${got.fault}. The voice note is in Drafts.`);
+  }
+  if (here && got?.text) await correct(mine, got.text);
+  if (into === "new") fill();
+  drawVoice();
+  if (here && !x) $("text").focus();
+}
+// First the text as spoken, and some seconds later the corrected one, if the user did not change it.
+async function correct(mine, said) {
+  const { into, x } = mine,
+    before = written(into).trimEnd(),
+    put = (words) => (before ? `${before}\n${words}` : words);
+  speech = Object.assign(mine, { phase: "correct", said: put(said), at: before ? before.length + 1 : 0 });
+  writeIn(into, mine.said);
+  drawVoice();
+  const got = await post("correct", { text: said, ...whose(x) });
+  if (speech !== mine) return;
+  speech = null;
+  if (got?.fault) note(`${got.fault}. You see it as spoken.`);
+  if (!got?.text || got.text === said || written(into) !== mine.said) return;
+  if (into === "new" && report !== mine.report) return;
+  speech = Object.assign(mine, { phase: "done", clean: put(got.text) });
+  writeIn(into, mine.clean);
+}
+// The words go to the account that also gets the text: of the task, or of the agent in the window.
+function whose(x) {
+  if (x) return x.id ? { task: x.id } : { session: x.session };
+  if (!setup) return { account: "" };
+  const g = guess();
+  return { account: g.launch.split(" ")[1] || "", ...places(g), draft: report?.hub };
+}
+function spokenOrNot() {
+  speech.spoken = !speech.spoken;
+  writeIn(speech.into, speech.spoken ? speech.said : speech.clean);
+  drawVoice();
+}
+// After a change by the user, the marks are not correct any more.
+function changed(into) {
+  if (speech?.into !== into || speech.phase !== "done") return;
+  speech = null;
+  drawVoice();
+}
+// A field cannot show marks, so they are behind it, below the same words.
+function ink(node) {
+  const field = node.querySelector("textarea"),
+    into = field.dataset.draft || "new",
+    marks = node.querySelector(".marks"),
+    shows = speech?.into === into && speech.phase === "done" && !speech.spoken,
+    follow = () => {
+      marks.scrollTop = field.scrollTop;
+    };
+  marks.replaceChildren(...(shows ? marked(speech.said, speech.clean, speech.at) : []));
+  field.onscroll = follow;
+  follow();
+}
+function marked(said, clean, at) {
+  const bare = (word) => word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""),
+    old = said.slice(at).split(/\s+/).map(bare),
+    parts = clean.slice(at).split(/(\s+)/),
+    words = parts.filter((_, i) => i % 2 === 0).map(bare),
+    same = Array.from({ length: old.length + 1 }, () => Array(words.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--)
+    for (let j = words.length - 1; j >= 0; j--)
+      same[i][j] = old[i] === words[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+  const out = [clean.slice(0, at)];
+  let i = 0;
+  words.forEach((word, j) => {
+    while (i < old.length && old[i] !== word && same[i + 1][j] >= same[i][j + 1]) i++;
+    const kept = i < old.length && old[i] === word;
+    if (kept) i++;
+    out.push(kept ? parts[j * 2] : el("mark", null, parts[j * 2]), parts[j * 2 + 1] || "");
+  });
+  return out;
+}
 const canWrite = (x) =>
   x.id ? (x.reachable && !x.dialog) || (!x.open && x.launch) : x.agent && !x.busy && !x.dialog;
 function write(x, placeholder, i = 0, take = null) {
@@ -810,11 +1022,13 @@ function write(x, placeholder, i = 0, take = null) {
     {
       rows: 1,
       "data-say": i,
+      "data-draft": draft,
       "aria-label": placeholder,
       placeholder,
       oninput: () => {
         drafts[draft] = field.value;
         saved("drafts", JSON.stringify(drafts));
+        changed(draft);
         decide(x);
       },
       onkeydown: (e) => {
@@ -827,12 +1041,20 @@ function write(x, placeholder, i = 0, take = null) {
   );
   const send = (e) => {
     e.preventDefault();
+    if (speaks(draft)) return;
+    changed(draft);
     if (field.value.trim()) (take || ((text) => reply(x, { text, typed: true })))(field.value);
   };
+  const inked = el("div", { class: "ink" }, el("div", { class: "marks", "aria-hidden": "true" }), field),
+    voice = el("div", { class: "voice", "data-voice": draft });
+  voice.task = x;
+  voiceBar(voice, draft, x);
+  ink(inked);
   return el(
     "form",
     { class: "own", onsubmit: send },
-    field,
+    inked,
+    voice,
     el("button", { class: "plain send" }, take ? "Use" : "Send"),
   );
 }
@@ -2098,7 +2320,7 @@ function fill() {
           : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}${attached.some(sound) ? " The agent gets your text, not the voice note." : ""}`;
   $("text").readOnly = locked();
-  $("start").disabled = starting || receiving() > 0 || !!g.fault;
+  $("start").disabled = starting || receiving() > 0 || speaks("new") || !!g.fault;
   drawFiles();
   drawAdvice(g);
   const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
@@ -2174,8 +2396,8 @@ async function attach(send) {
   if (!got) return fill();
   if (!$("new").open || report !== into) {
     fill();
-    post("forget", { file: got.file });
-    return note("The window closed before the file came. Attach it again.");
+    await post("later", { text: got.text, files: [got.file] });
+    return note("The window closed before the file came. The file is in Drafts.");
   }
   setFiles([...attached, got.file]);
   if (got.fault) note(got.fault);
@@ -2302,7 +2524,7 @@ async function startRouter(account) {
   if (await post("router", { account })) note("The router starts. It is ready in some seconds.");
 }
 async function addTo(task) {
-  if (starting || receiving()) return;
+  if (starting || receiving() || speaks("new")) return;
   const found = report,
     text = $("text").value,
     files = attached;
@@ -2430,6 +2652,7 @@ async function compose(found) {
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
+  drawVoice();
   fill(); // not the fields of the last draft
   // A report opens at its first line, which has the sentence of the user.
   const at = found ? 0 : $("text").value.length;
@@ -2449,6 +2672,7 @@ $("text").value = saved("new");
 markDraft();
 $("text").oninput = () => {
   if (!report) saved("new", $("text").value);
+  changed("new");
   markDraft();
   picker = words = "";
   fill();
@@ -2471,6 +2695,7 @@ $("new").oncancel = (e) => {
 $("new").onclose = () => {
   picker = words = "";
   findSimilar("");
+  if (speech?.into === "new" && !speaks("new")) speech = null;
   if (report) {
     const { hub, text, files, begun } = report,
       now = $("text").value;
@@ -2492,7 +2717,7 @@ $("new").querySelector("form").onsubmit = async (e) => {
   const g = guess(),
     files = attached,
     found = report; // the user can close the window before the reply, and open it again
-  if (starting || receiving() || g.fault) return;
+  if (starting || receiving() || speaks("new") || g.fault) return;
   let closed = false;
   $("new").addEventListener("close", () => (closed = true), { once: true });
   leaves(files);
@@ -2533,6 +2758,7 @@ const KEYS = [
   ["o", "Show the terminal"],
   ["j k", "Next or previous task"],
   ["n", "New task"],
+  ["m", "Speak a new task"],
   ["/", "Find a task"],
   ["d", "Open or finished tasks"],
   ["Esc", "Close, or go back"],
@@ -2587,6 +2813,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "o" && x?.open) show(x);
   else if (e.key === "/") $("find").focus();
   else if (e.key === "n") compose();
+  else if (e.key === "m" && canSpeak()) speakNew();
   else if (e.key === "?") $("help").showModal();
   else if (e.key === "d") turn(tab === "now" ? "done" : "now");
   else if (e.key === "Escape" && find) clearFind();

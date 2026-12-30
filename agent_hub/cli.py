@@ -17,6 +17,7 @@ from pathlib import Path
 
 from agent_hub import __version__, brief, config, doctor, files, hooks, log, phone, router, term, trace, voice
 from agent_hub.install import install
+from agent_hub.microphone import microphone
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
 
@@ -108,7 +109,7 @@ def updated() -> bool:
 
 def follow_updates(hub: Hub, port: int) -> None:
     """Become the server of an installed update. The process stays, so agterm keeps the session and its page."""
-    while not updated():
+    while not updated() or microphone.on:
         time.sleep(2)
     with hub.view.acting:  # no action of the user in agterm is half done
         log.write("server.updating")

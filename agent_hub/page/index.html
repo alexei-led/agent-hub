@@ -30,7 +30,8 @@
 <dialog id="new" aria-label="New task">
   <form>
     <div class="titlebar"><strong>New task</strong><button type="button" class="link leave" aria-label="Close. The draft stays.">Close <kbd>Esc</kbd></button></div>
-    <textarea id="text" rows="3" aria-label="What must be done?" placeholder="What must be done? Name the repositories, or write the word “team”."></textarea>
+    <div class="ink"><div class="marks" aria-hidden="true"></div><textarea id="text" rows="3" aria-label="What must be done?" placeholder="What must be done? Name the repositories, or write the word “team”."></textarea></div>
+    <div id="dictate" class="voice" data-voice="new"></div>
     <div id="files" hidden></div>
     <div id="chips"></div>
     <div id="picks" hidden></div>

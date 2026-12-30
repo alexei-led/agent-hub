@@ -190,10 +190,11 @@ def load() -> Config:
             raise ValueError("router holds texts for each account: command, continue and folder")
         if (
             not isinstance(voice.get("command", ""), str)
+            or not isinstance(voice.get("correct", True), bool)
             or not isinstance(voice.get("terms", []), list)
             or not all(isinstance(term, str) for term in voice.get("terms", []))
         ):
-            raise ValueError("voice holds a command and a list of terms")
+            raise ValueError("voice holds a command, a list of terms, and correct: true or false")
         for rules in accounts.values():
             for owner in rules.get("owners", []):
                 re.compile(owner)

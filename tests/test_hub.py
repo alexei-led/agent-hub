@@ -33,6 +33,7 @@ from agent_hub import (
 )
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
+from agent_hub.microphone import microphone
 from agent_hub.server import Hub, View, server, session_name
 from agent_hub.store import Agent, HubError, Store, database
 
@@ -1133,6 +1134,73 @@ def test_a_voice_note_that_nobody_can_read_stays(hub, speech):
     got = json.loads(reply)
     assert (code, got["fault"]) == (200, "\ufffd no model")
     assert files.find(got["file"]).exists()
+
+
+def program(folder, name, script):
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(f"#!/bin/sh\n{script}\n")
+    (folder / name).chmod(0o755)
+
+
+@pytest.fixture
+def recorder(monkeypatch, tmp_path, speech):
+    """In place of the microphone: it runs until the hub makes the stop file, then a recording is there."""
+    speech("echo Fix the export; :")
+    script = 'path="$5"\necho -30\nwhile [ ! -e "$path.stop" ]; do sleep 0.02; done\nprintf "\\0\\0\\0\\030ftypM4A " > "$path"'
+    program(tmp_path / "bin", "osascript", script)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    yield microphone
+    if microphone.on:
+        microphone.stop()
+
+
+def test_the_microphone_records_once_and_only_for_a_page_on_this_mac(hub, recorder, store):
+    far = {"Host": "127.0.0.1:50000", "Origin": "http://127.0.0.1:50000"}
+    assert hub("POST", "/api/listen", {}, **far)[0] == 409 and not recorder.on
+    assert hub("POST", "/api/listen", {})[0] == 200
+    assert hub("POST", "/api/listen", {})[0] == 409
+    assert json.loads(hub("GET", "/api/level")[1]) == {"on": True, "level": -30}
+    got = json.loads(hub("POST", "/api/heard", {})[1])
+    assert got["text"] == "Fix the export" and files.find(got["file"]).exists() and not recorder.on
+    assert hub("POST", "/api/listen", {})[0] == 200
+    assert json.loads(hub("POST", "/api/heard", {"cancel": True})[1]) == {}
+    assert [path.name for path in files.folder().iterdir()] == [got["file"]]
+
+
+def test_a_recording_without_its_page_becomes_a_draft(hub, recorder, store, monkeypatch):
+    monkeypatch.setattr("agent_hub.microphone.ALONE", 0)
+    assert hub("POST", "/api/listen", {})[0] == 200
+    end = time.time() + 10
+    while not store.drafts() and time.time() < end:
+        time.sleep(0.05)
+    draft = store.drafts()[0]
+    assert (draft["text"], len(json.loads(draft["files"]))) == ("Fix the export", 1)
+
+
+@pytest.mark.parametrize(
+    ("says", "text", "fault"),
+    [
+        ("echo Fix agent-hub", "Fix agent-hub", False),
+        ("echo I cannot; exit 1", "", True),
+        ("seq 1 200", "", True),
+        ("true", "", True),
+    ],
+    ids=["corrected", "failed", "an-essay", "nothing"],
+)
+def test_claude_corrects_the_text_or_it_stays(hub, store, accounts, monkeypatch, tmp_path, says, text, fault):
+    monkeypatch.setattr(voice, "INTERACTIVE", ("/bin/sh", "-c"))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    files.folder().mkdir()
+    for name in ("claude", "claude-work"):
+        program(tmp_path / "bin", name, f'echo "{name} $(cat | tail -1)" >> "{tmp_path}/asked"\n{says}')
+    said = {"text": "um fix agent up", "account": "personal"}
+    got = json.loads(hub("POST", "/api/correct", said)[1])
+    assert (got["text"], "fault" in got) == (text, fault)
+    client = {**said, "project": str(tmp_path / "local/app")}
+    assert json.loads(hub("POST", "/api/correct", client)[1]) == {"text": ""}  # not to the personal account
+    hub("POST", "/api/correct", {**client, "account": "work"})
+    asked = (tmp_path / "asked").read_text().splitlines()
+    assert asked == ["claude um fix agent up", "claude-work um fix agent up"]
 
 
 def test_an_iphone_adds_a_draft(store, speech, monkeypatch, capsys):

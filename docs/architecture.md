@@ -129,7 +129,28 @@ flowchart LR
 
 The database has only the names of the files, in the draft. An agent gets the path in the text and opens the file itself, thus this is the same for Claude Code and Pi. The models do not read sound, so an agent gets only the text of a voice note.
 
-agterm gives its pages no pasted files, no file dialog and no microphone. For this reason, the server reads the clipboard when you push the button, and the iPhone uses a shortcut. `agent-hub open` turns on `--file-drops` of agterm.
+agterm gives its pages no pasted files, no file dialog and no microphone. For this reason, the server reads the clipboard when you push the button, and the iPhone uses a shortcut. The server also records: macOS gives the microphone to agterm for the programs that run in it.
+
+```mermaid
+sequenceDiagram
+  participant Page
+  participant Server
+  participant Mic as osascript
+  participant Claude as claude -p
+  Page->>Server: listen
+  Server->>Mic: Starts it with a new file
+  loop 10 times each second
+    Page->>Server: level
+  end
+  Page->>Server: heard
+  Server->>Mic: Makes the stop file
+  Server-->>Page: Text as spoken
+  Page->>Server: correct
+  Server->>Claude: Text, names of the repositories
+  Claude-->>Page: Corrected text
+```
+
+A recording ends after 5 minutes, or 60 seconds after the last question for the level. It then becomes a draft. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
 
 The models of tinyasr are not in the package. `agent-hub voice --install` downloads them from one commit and compares their SHA-256. The hub operates without them.
 
@@ -239,7 +260,8 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 | `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
 | `server.py`, `page/` | The page and its API |
 | `files.py` | Images and sounds: types, storage, clipboard |
-| `voice.py`, `voice.mjs` | Speech to text |
+| `microphone.py` | Records on this Mac |
+| `voice.py`, `voice.mjs` | Speech to text, and its correction by Claude |
 | `router.py` | The session and the folder of the router, and its input |
 | `term.py` | All calls to `agtermctl`, and the question on a screen |
 | `cli.py`, `install.py` | Commands and installation |
@@ -289,6 +311,7 @@ The store writes its events after the commit, so a change that was rolled back i
 - The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port. `agent-hub phone --allow` lets the SSH server forward only to the ports of this Mac.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
 - The server takes a file only from its page, and finds the type in the content. It gives back only files with its own random names. Another site cannot show them.
+- Only a page on the port of the hub can start the microphone, thus not one that came through SSH. macOS shows its sign while the microphone is on.
 - The key of an iPhone shortcut has `restrict` and one fixed command in `authorized_keys`. A person with this key can put drafts on your page, but cannot start one.
 - The router reads your texts, thus it can propose the wrong place. It cannot send, start or approve: only your button does. The text goes to the task without changes.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
