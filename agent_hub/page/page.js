@@ -975,7 +975,7 @@ async function finishSpeech(cancel = false) {
     note(got.fault ? `${got.fault}. The voice note is in Drafts.` : "What you said is in Drafts.");
   }
   const corrected = taken && got.text && correct(mine, got.text); // the text as spoken is in the field now
-  if (taken) took(mine, got.draft);
+  if (taken) took(mine, got);
   if (here && !x && !picker) $("text").focus();
   await corrected;
   if (into === "new" && !picker) fill();
@@ -985,16 +985,23 @@ async function finishSpeech(cancel = false) {
     askRouter();
 }
 // The hub has its own draft of the recording until the text is safe: here, or in the draft in the window.
-async function took({ into }, draft) {
+async function took({ into, file }, { draft, text }) {
   const found = into === "new" && report;
   if (found) {
     const now = { text: $("text").value, files: attached };
-    const order = { draft: found.hub, ...now, seen: found.files, base: found.text };
-    if (!(await post("draft", order))) return;
-    Object.assign(found, now);
+    const { hub, project, space: owner } = found,
+      order = { draft: hub, ...now, seen: found.files, base: found.text, project, space: owner },
+      kept = await post("draft", order);
+    if (!kept) return;
+    Object.assign(found, now, kept.moved ? { hub: kept.moved, files: kept.files } : {});
+    if (kept.moved) {
+      release(hub);
+      if (report === found) attached = kept.files;
+    }
     hold();
   }
-  post("draft", { draft, delete: true, keep: into === "new" });
+  // Another page can have written in the draft of the recording. Then it stays.
+  post("draft", { draft, delete: true, keep: into === "new", base: text || "", files: [file] });
 }
 // The user can close the window, open it above an answer, or go to a different task at any time.
 const shows = (mine) =>
@@ -2197,7 +2204,7 @@ const outgoing = {}, // what the page sent, so that "Undo" brings it back as it 
   readOut = new Set(); // the results of sent texts that the user closed
 // One piece is the field itself, unless the router left out words that the user must see.
 const solo = () => pieces.length === 1 && !pieces[0].split;
-const textOf = (p) => (solo() ? $("text").value : p.text);
+const textOf = (p) => (solo() ? $("text").value : p.text || ""); // a proposed place has no text
 const lives = (p) => p.to !== "skip" && p.to !== "all";
 const named = (name) => setup.projects.find((p) => p.name === name);
 function mentioned(text) {
@@ -2217,21 +2224,29 @@ function guess(p = pieces[nth]) {
   const over = p.over,
     text = textOf(p),
     names = mentioned(text),
-    project = over.project ?? names[0] ?? (named(saved("project")) ? saved("project") : ""),
+    // After Undo, a place that the user did not select stays the one that the page showed.
+    project =
+      over.project ??
+      names[0] ??
+      [p.last?.project, saved("project")].find((name) => name && named(name)) ??
+      "",
     also = (over.also ?? names).filter((name) => name !== project),
     team = over.team ?? /(?<!\p{L})(team|собери команду|команд[ау] агентов)(?!\p{L})/iu.test(text),
     used = [project, ...also].filter(Boolean),
     unknown = used.find((name) => !named(name)),
-    // A private repository takes only agents of its account.
-    only = [...used, ...names]
-      .map((name) => named(name)?.space)
-      .concat(report?.space)
-      .find((s) => setup.private.includes(s)),
+    task = p.to === "task" && [...state.now, ...other].find((x) => x.id === p.task),
+    theirs = [task?.space, task?.account].find((s) => setup.private.includes(s)),
+    // A private repository or task takes only agents of its account.
+    only = [theirs, ...[...used, ...names].map((name) => named(name)?.space), report?.space].find((s) =>
+      setup.private.includes(s),
+    ),
     home = only || named(project)?.space,
     account = (l) => l.split(" ")[1],
     allowed = setup.launch.filter((l) => !only || account(l) === only),
     launch =
-      [over.launch, saved(`launch ${home || ""}`)].find((l) => allowed.includes(l)) ||
+      [over.launch, p.last?.project === project && p.last.launch, saved(`launch ${home || ""}`)].find((l) =>
+        allowed.includes(l),
+      ) ||
       allowed.find((l) => account(l) === home) ||
       allowed[0] ||
       "",
@@ -2258,7 +2273,7 @@ function guess(p = pieces[nth]) {
     workspace,
     unknown,
     fault,
-    told: over.project !== undefined || over.also?.length > 0 || names.length > 0, // not only the repository of the last task
+    told: !!theirs || over.project !== undefined || over.also?.length > 0 || names.length > 0, // not only the repository of the last task
     fresh: !setup.workspaces.includes(workspace),
   };
 }
@@ -2616,7 +2631,7 @@ function drawPlaces(shown) {
     nth,
     pieces.map((p) => [
       shown && aim(p),
-      p.ways?.map((way) => aim(placeOf(way))),
+      p.ways?.map((way) => aim({ ...placeOf(way), text: p.text })),
       !!guarded(p),
       p.to,
       moved(p),
@@ -2924,24 +2939,23 @@ function replyParts() {
 }
 // The hub examines whose work the text is.
 const places = (g) => ({
+  space: g.only || "",
   named: foldersIn(g.text),
   project: named(g.project)?.path || "",
   also: g.also.map((name) => named(name)?.path).filter(Boolean),
 });
 // The text and the files of a draft that the hub did not take yet. They outlive the page.
-const unsaved = JSON.parse(saved("unsaved") || "{}");
-function release(hub) {
-  delete unsaved[hub];
-  saved("unsaved", JSON.stringify(unsaved));
-}
+// Another page can have changed it, thus each access reads it again.
+const unsaved = () => JSON.parse(saved("unsaved") || "{}");
+const release = (hub) => saved("unsaved", JSON.stringify({ ...unsaved(), [hub]: undefined }));
 function hold() {
   if (!report?.hub || report.begun) return;
   const text = allWords();
   if (!text.trim() && !attached.length) return release(report.hub); // the hub keeps the last text
   if (text === report.text && `${attached}` === `${report.files}`) return release(report.hub);
   // With the text that this page opened: the hub can have a newer one from another page.
-  unsaved[report.hub] = { text, files: attached, base: report.text, seen: report.files };
-  saved("unsaved", JSON.stringify(unsaved));
+  const edit = { text, files: attached, base: report.text, seen: report.files };
+  saved("unsaved", JSON.stringify({ ...unsaved(), [report.hub]: edit }));
 }
 // The text outlives the page, also with its places.
 function keep() {
@@ -2978,9 +2992,10 @@ function rejoin() {
     $("text").value = allWords();
     if (!report) saved("new", $("text").value);
   }
+  byHand &&= solo(); // one place that the user selected stays
   pieces = [solo() ? pieces[0] : blank()];
   nth = 0;
-  settings = byHand = false;
+  settings = false;
   dropRouting();
 }
 const nothing = () => ({ pieces: [blank()], routing: null, byHand: false });
@@ -3168,8 +3183,7 @@ async function sendAll() {
       }
       const g = guess(p);
       used.push(g);
-      // Undo or a refusal shows the same places, also if the last repository is a different one then.
-      Object.assign(p.over, { project: g.project, launch: g.launch });
+      p.last = { project: g.project, launch: g.launch };
       return {
         do: "begin",
         text: words,
@@ -3228,7 +3242,7 @@ async function takeBack(id) {
   byHand = !!was.byHand;
   keep();
   compose();
-  post("draft", { draft: body.saved, delete: true, keep: true });
+  post("draft", { draft: body.saved, delete: true, keep: true, base: body.text, files: body.files });
 }
 
 // The line at the bottom: what goes out, and the way to say the next thing.
@@ -3417,7 +3431,7 @@ function compose(found) {
     routing = null;
     byHand = false;
     $("text").value = found.text;
-    const lost = unsaved[found.hub];
+    const lost = unsaved()[found.hub];
     if (lost) {
       Object.assign(report, { text: lost.base, files: lost.seen });
       [$("text").value, attached] = [lost.text, lost.files];

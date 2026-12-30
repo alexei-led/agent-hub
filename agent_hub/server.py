@@ -1000,7 +1000,8 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return {"name": term.sessions().get(session, {}).get("name", "")}
     elif name == "draft":
         if body.get("delete"):
-            names = store.drop_draft(int(body["draft"]))
+            seen = (str(body["base"]), body["files"]) if "base" in body else None
+            names = store.drop_draft(int(body["draft"]), seen)
             if not body.get("keep"):  # the text on the page has them now
                 files.drop(names)
         else:
@@ -1011,8 +1012,9 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
                     store, config.load(), {name: body.get(name) for name in ("project", "space")}
                 )
                 project = str(body.get("project") or "")
-                store.add_draft(text, project, min(theirs, default=""), files=files.copies(names))
-                return {"moved": True}
+                names = files.copies(names)
+                moved = store.add_draft(text, project, min(theirs, default=""), files=names)
+                return {"moved": moved, "files": names}
             files.drop(store.edit_draft(number, text, names, seen, body.get("base")))
     elif name == "listen":
         voice.ready()  # not after the user spoke

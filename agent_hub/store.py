@@ -428,11 +428,13 @@ class Store:
                 (text, text, number),
             )
 
-    def drop_draft(self, number: int) -> list[str]:
-        """Returns its files: a task can still use them."""
+    def drop_draft(self, number: int, seen: tuple[str, list[str]] | None = None) -> list[str]:
+        """Returns its files: a task can still use them. A draft that is not as the page saw it stays."""
         with self.write():
             self.free_draft(number)
             row = self.draft(number)
+            if seen and (row["text"].strip(), json.loads(row["files"])) != (seen[0].strip(), seen[1]):
+                return []
             self.db.execute("delete from draft where id=?", (number,))
             return json.loads(row["files"])
 
@@ -533,6 +535,8 @@ class Store:
 
     def queue(self, body: dict[str, Any], delay: float) -> int:
         with self.write():
+            if known := self.queued(body["ticket"], body["text"]):
+                return known  # it came while the first one was examined
             if body["draft"]:
                 self.free_draft(body["draft"])
                 self._keep_newer(body["draft"], body["base"])  # refuses a draft that is gone
