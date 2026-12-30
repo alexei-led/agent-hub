@@ -1029,7 +1029,8 @@ function whose(x) {
   if (!setup) return { account: "", draft: report?.hub };
   const g = guess();
   // In the view of a private account, a text without a repository is its work.
-  if (!report && !g.told && setup.private.includes(space)) return { account: space, space };
+  if (!report?.space && !g.told && setup.private.includes(space))
+    return { account: space, space, draft: report?.hub };
   return { account: g.launch.split(" ")[1] || "", ...places(g), draft: report?.hub };
 }
 function spokenOrNot() {
@@ -2055,8 +2056,8 @@ const DID = new Map([
 ]);
 // Who writes or selects an answer decides: autopilot must not be faster.
 function decide(x) {
-  if (!x.pick) return;
-  x.pick = null;
+  if (!x.pick && !x.autopilot) return;
+  Object.assign(x, { pick: null, autopilot: 0 });
   if (key(x) !== chosen) return post("autopilot", { task: x.id, on: false });
   document
     .querySelector(".pilotbox")
@@ -2220,8 +2221,9 @@ function mentioned(text) {
   }
   return places.sort((a, b) => a[0] - b[0]).map((place) => place[1]);
 }
-// The private account of a task. A piece keeps it as owner: the page does not know each finished task.
-const secretOf = (x) => [x?.space, x?.account].find((s) => setup.private.includes(s)) || "";
+// The private account whose work a task, a draft or a repository is. An agent of that account can also have other work.
+// A piece keeps it as owner: the page does not know each finished task.
+const secretOf = (x) => (setup.private.includes(x?.space) ? x.space : "");
 function guess(p = pieces[nth]) {
   const over = p.over,
     text = textOf(p),
@@ -2723,7 +2725,8 @@ function drawPlaces(shown) {
                   return button(
                     "plain",
                     () => {
-                      Object.assign(p, to, { ways: null, routed: false });
+                      const kept = mentioned(p.text).length ? "" : p.chosen; // the router can have refused since
+                      Object.assign(p, to, { ways: null, routed: false, owner: to.owner || kept || "" });
                       keep();
                       fill();
                     },
@@ -2951,13 +2954,18 @@ const places = (g) => ({
 // Another page can have changed it, thus each access reads it again.
 const unsaved = () => JSON.parse(saved("unsaved") || "{}");
 const release = (hub) => saved("unsaved", JSON.stringify({ ...unsaved(), [hub]: undefined }));
+// The user selected a private place for a draft that has none.
+const claimed = () =>
+  setup ? !secretOf({ space: report.was }) && !!selectedOwner() : report.space !== report.was;
 function hold() {
   if (!report?.hub || report.begun) return;
-  const text = allWords();
-  if (!text.trim() && !attached.length) return release(report.hub); // the hub keeps the last text
-  if (text === report.text && `${attached}` === `${report.files}`) return release(report.hub);
+  const text = allWords(),
+    same = text === report.text && `${attached}` === `${report.files}` && !claimed();
+  // The hub keeps the last text. The entry of another page is not from here.
+  if (same || (!text.trim() && !attached.length)) return report.held && release(report.hub);
+  report.held = true;
   // With the text that this page opened: the hub can have a newer one from another page.
-  const edit = { text, files: attached, base: report.text, seen: report.files };
+  const edit = { text, files: attached, base: report.text, seen: report.files, space: theirWork() };
   saved("unsaved", JSON.stringify({ ...unsaved(), [report.hub]: edit }));
 }
 // The user answers in the line, so autopilot must not answer before the text goes out.
@@ -2997,33 +3005,42 @@ function joined() {
   return [out + routing.text.slice(last), at];
 }
 const allWords = () => (solo() ? $("text").value : joined()[0]);
-// The private account whose work the text is, as far as the user or the router said it.
-function theirWork() {
-  if (!setup) return report?.space || ""; // the hub knows if it is private
-  return secretOf(report) || pieces.map((p) => guess(p)).find((g) => g.told && g.only)?.only || "";
-}
-// The same, but only as the user selected it. The words speak for themselves, also in a part of the text.
-function selectedOwner() {
+// The private accounts that the user selected for the text. The words speak for themselves, also in a part of it.
+function selectedOwners() {
   const mine = pieces.filter((p) => !p.routed),
-    owners = [routing?.owner, ...mine.map((p) => p.owner)];
+    owners = pieces.map((p) => (p.routed ? p.chosen : p.owner));
   if (setup) {
     const places = mine.flatMap((p) => [p.over.project, ...(p.over.also || [])]);
     owners.push(secretOf(report), ...places.map((name) => secretOf(name && named(name))));
   }
-  return owners.find(Boolean) || "";
+  return [...new Set(owners.filter(Boolean))];
+}
+const selectedOwner = () => selectedOwners()[0] || "";
+// The private account whose work the text is, as far as the user, the router or the words said it.
+function theirWork() {
+  if (!setup) return report?.space || selectedOwner(); // the hub knows if it is private
+  return selectedOwner() || pieces.map((p) => guess(p)).find((g) => g.told && g.only)?.only || "";
 }
 // All pieces are one text again.
 function rejoin() {
-  const owner = selectedOwner();
+  const owners = selectedOwners(),
+    [one] = pieces;
   if (!solo()) {
     $("text").value = allWords();
     if (!report) saved("new", $("text").value);
   }
-  byHand &&= solo(); // one place that the user selected stays
-  pieces = [solo() ? pieces[0] : { ...blank(), owner }];
+  // One place that the user selected stays. The work of two private accounts goes to no router without a push.
+  byHand = owners.length > 1 || (byHand && solo());
+  pieces = [solo() ? one : { ...blank(), owner: owners[0] || "" }];
+  claim();
   nth = 0;
   settings = false;
   dropRouting();
+}
+// The router reads the text again, and the account that the user selected counts more than its last proposal.
+function claim() {
+  const [one] = pieces;
+  if (solo() && one.routed && one.chosen) Object.assign(one, { owner: one.chosen, routed: false });
 }
 const nothing = () => ({ pieces: [blank()], routing: null, byHand: false });
 function emptyLine() {
@@ -3042,6 +3059,7 @@ function doneReading() {
   $("new").close();
 }
 async function askRouter() {
+  claim();
   const text = $("text").value.trim(),
     g = guess(pieces[0]),
     // The answer to a question of the router is in the changed text, so the same text can go again.
@@ -3081,13 +3099,15 @@ const ownerOf = (way, text) => {
   if (way.owner || mentioned(text).length) return way.owner || "";
   return (way.to === "new" && !way.name ? routing?.whose : routing?.owner) || "";
 };
+// Until the user selects a place for the piece. The account that the user selected for the full text stays known.
+const proposed = () => ({ routed: true, chosen: routing?.owner || "" });
 const placeOf = (way, text) => ({
   ...blank(),
   ...(way.to === "new"
     ? { over: way.name ? { project: way.name } : {} }
     : { to: way.to, task: way.task, title: way.title, asked: asksNow(way.task) }),
   owner: ownerOf(way, text),
-  routed: true, // until the user selects a place
+  ...proposed(),
 });
 // The answer of the router can come while the line is closed.
 function settle() {
@@ -3107,7 +3127,7 @@ function settle() {
       .map((part, n) => ({ ...part, n }))
       .filter((part) => part.ways[0].to !== "question")
       .map(({ ways, n, text, at }) => ({
-        ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0], text)),
+        ...(ways.length > 1 ? { ...blank(), to: "", ways, ...proposed() } : placeOf(ways[0], text)),
         n,
         text,
         first: text,
@@ -3136,7 +3156,7 @@ function settle() {
     const left = long.map((one) => {
       const at = free(one, from);
       from = at + one.length;
-      return { ...blank(), to: "skip", text: one, first: one, at };
+      return { ...blank(), to: "skip", text: one, first: one, at, ...proposed() };
     });
     pieces = [...found, ...left].sort((a, b) => a.at - b.at);
     if (pieces.length === 1) {
@@ -3149,7 +3169,7 @@ function settle() {
 }
 function answerThere(p, x) {
   const named = mentioned(textOf(p)).map((name) => setup.projects.find((one) => one.name === name).space),
-    theirs = [report?.space, ...named].find((s) => setup.private.includes(s));
+    theirs = [p.owner, report?.space, ...named].find((s) => setup.private.includes(s));
   if (theirs && (x.account !== theirs || x.space !== theirs))
     return note(`This text is ${theirs}, and the task is not.`);
   const field = `${key(x)}/0`;
@@ -3196,11 +3216,11 @@ function handedOver(found, text, files) {
 }
 const foldersIn = (words) => mentioned(words).map((name) => named(name).path);
 // The same text to the same places has one ticket until the hub replies, so a second push sends nothing twice.
+const tickets = () => JSON.parse(saved("tickets") || "{}");
 function ticketFor(order) {
-  const last = JSON.parse(saved("ticket") || "{}");
-  if (last.order === order) return last.id;
-  const id = crypto.randomUUID();
-  saved("ticket", JSON.stringify({ id, order }));
+  const id = tickets()[order] || crypto.randomUUID();
+  const last = Object.entries({ ...tickets(), [order]: id }).slice(-9);
+  saved("tickets", JSON.stringify(Object.fromEntries(last)));
   return id;
 }
 async function sendAll() {
@@ -3240,8 +3260,9 @@ async function sendAll() {
     }),
     was = { text: allWords(), pieces, routing, byHand, files };
   leaves(files);
+  const order = JSON.stringify([was.text, parts, files]);
   const got = await post("send", {
-    ticket: ticketFor(JSON.stringify([was.text, parts, files])),
+    ticket: ticketFor(order),
     input: routing?.id,
     text: was.text,
     parts,
@@ -3255,7 +3276,7 @@ async function sendAll() {
     keep();
     return fill();
   }
-  saved("ticket", "");
+  saved("tickets", JSON.stringify({ ...tickets(), [order]: undefined }));
   for (const g of used) {
     saved(`launch ${g.home || ""}`, g.launch);
     if (!found) saved("project", g.project);
@@ -3472,7 +3493,7 @@ visualViewport.onresize = visualViewport.onscroll = () => {
 function compose(found) {
   if ($("new").open) return;
   if (found) {
-    report = { ...found, kept: { pieces, routing, byHand, attached } };
+    report = { ...found, was: found.space, kept: { pieces, routing, byHand, attached } };
     attached = found.files || [];
     pieces = [{ ...blank(), over: found.hub ? {} : { also: [], team: false } }];
     routing = null;
@@ -3480,7 +3501,12 @@ function compose(found) {
     $("text").value = found.text;
     const lost = unsaved()[found.hub];
     if (lost) {
-      Object.assign(report, { text: lost.base, files: lost.seen });
+      Object.assign(report, {
+        text: lost.base,
+        files: lost.seen,
+        space: lost.space || report.space,
+        held: true,
+      });
       [$("text").value, attached] = [lost.text, lost.files];
     }
   }
@@ -3549,9 +3575,10 @@ $("new").onclose = () => {
   if (report) {
     const { hub, text, files, begun, project } = report,
       owner = theirWork(),
-      now = allWords();
+      now = allWords(),
+      changes = now !== text || `${attached}` !== `${files}` || claimed();
     // An empty field does not delete the draft: "Delete" in the list does.
-    if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
+    if (hub && !begun && (now.trim() || attached.length) && changes) {
       const words = { text: now, files: attached, seen: files, base: text };
       post("draft", { draft: hub, ...words, project, space: owner }).then((taken) => {
         if (taken) release(hub);

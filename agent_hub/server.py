@@ -204,7 +204,7 @@ class View:
         for way in (way for part in parts for way in part["ways"] if way["to"] == "task"):
             task = self.store.task(way["task"])
             way["title"] = task["title"]
-            way["owner"] = next(filter(accounts.private, (task["space"], task["account"])), "")
+            way["owner"] = task["space"] if accounts.private(task["space"]) else ""
         return parts
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
@@ -798,8 +798,10 @@ SENDS: dict[str, tuple[Callable[..., Any], Callable[[Store, dict[str, Any], Rere
 def place(store: Store, accounts: config.Config, body: dict[str, Any]) -> str:
     """The private account that has the work of a text, by the place to which it goes, or empty."""
     task = store.task(int(body["task"])) if body.get("task") else None
-    names = [task["space"], task["account"]] if task else [str(body.get("launch") or " ").split(" ")[1]]
-    return min({*reserved(store, accounts, body), *filter(accounts.private, names)}, default="")
+    # An agent of a private account can also have other work, so its account counts only if nobody owns the folder.
+    agent = str(body.get("launch") or " ").split(" ")[1]
+    owner = task["space"] if task else accounts.owner(str(body.get("project") or ""), []) or agent
+    return min({*reserved(store, accounts, body), *filter(accounts.private, [owner])}, default="")
 
 
 def order_of(part: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:

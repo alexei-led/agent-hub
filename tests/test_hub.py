@@ -1796,13 +1796,14 @@ def test_a_text_of_a_private_account_stays_there(
     assert code == 409 and "this text is work" in json.loads(reply)["error"]
     assert not store.messages(task) and len(store.drafts()) == 1
     store.db.execute("update task set account='work', state='done', seen=1 where id=?", (task,))
-    store.db.execute("update task set space='work' where id=?", (task,))
     agterm.pop("S1")
     parts = [{"do": "add", "task": task, "text": "Also this"}]
-    code, reply = hub("POST", "/api/send", {"parts": parts})
-    assert code == 200, reply
-    hub("POST", "/api/unsend", json.loads(reply))
-    assert [row["space"] for row in store.drafts()] == ["work", "work"]
+    for space in ("personal", "work"):  # an agent of the private account can also have a personal task
+        store.db.execute("update task set space=? where id=?", (space, task))
+        code, reply = hub("POST", "/api/send", {"parts": parts})
+        assert code == 200, reply
+        hub("POST", "/api/unsend", json.loads(reply))
+    assert sorted(row["space"] for row in store.drafts()) == ["", "work", "work"]
     begun = json.loads(place(hub, "begin", {**order, "launch": "claude work"})[1])["task"]
     assert store.task(begun)["space"] == "work"  # in a personal repository, but other accounts cannot read it
     store.register(Agent("claude", "S20", "P20", "conv-21", "work"))  # a different agent in the same session
