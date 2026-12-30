@@ -834,7 +834,7 @@ function writeIn(into, text) {
   if (field) field.value = text;
   if (into === "new") {
     if (!report) saved("new", text);
-    markDraft();
+    drawLine();
     if (!picker) fill(); // the user writes in the search field of a list
   } else {
     drafts[into] = text;
@@ -2192,7 +2192,8 @@ let setup = null,
   starting = false;
 const outgoing = {}, // what the page sent, so that "Undo" brings it back as it was
   readOut = new Set(); // the results of sent texts that the user closed
-const solo = () => pieces.length === 1;
+// One piece is the field itself, unless the router left out words that the user must see.
+const solo = () => pieces.length === 1 && !pieces[0].split;
 const textOf = (p) => (solo() ? $("text").value : p.text);
 const lives = (p) => p.to !== "skip" && p.to !== "all";
 const named = (name) => setup.projects.find((p) => p.name === name);
@@ -2363,6 +2364,7 @@ const asked1 = (x) => {
 function closePicker() {
   const was = picker;
   picker = words = "";
+  keep();
   fill();
   // The user continues to write. On a touch screen, the focus in a field opens the keyboard.
   const back = was === "place" ? $("places").querySelectorAll(".tag")[nth] : null;
@@ -2386,6 +2388,7 @@ function drawPicker() {
             else pieces[nth].over[picker] = c.value;
             if (!many) return closePicker();
             const at = box.scrollTop;
+            keep();
             fill();
             $("picks").querySelector(".choices").scrollTop = at;
             if (!touch.matches) $("picks").querySelector("input").focus({ preventScroll: true });
@@ -2471,7 +2474,10 @@ function aim(p) {
   ];
 }
 // An answer that cannot be undone does not go out with other texts, behind one button.
-const guarded = (p) => p.to === "task" && state.now.find((x) => x.id === p.task && x.question?.guarded);
+// More than one question needs an answer to each.
+const many = (x) => x.question?.decisions.length > 1;
+const guarded = (p) =>
+  p.to === "task" && state.now.find((x) => x.id === p.task && (x.question?.guarded || many(x)));
 const moved = (p) => p.to === "task" && asksNow(p.task) !== (p.asked || 0);
 // Two phrases for one task go to it together.
 const targets = () =>
@@ -2480,7 +2486,7 @@ function stuck() {
   if (!pieces.some(lives)) return "Nothing goes out.";
   if (pieces.some((p) => !p.to)) return solo() ? "Select a place." : "Select a place for each phrase.";
   if (pieces.some(moved)) return "The question of a task changed. Look at it again.";
-  if (pieces.some(guarded)) return "One answer cannot be undone. Give it in its task.";
+  if (pieces.some(guarded)) return "Give one answer in its task.";
   if (pieces.some((p) => lives(p) && !textOf(p).trim())) return "One phrase is empty.";
   return pieces.filter((p) => p.to === "new").map((p) => guess(p).fault)[0] || "";
 }
@@ -2685,7 +2691,7 @@ function drawPlaces(shown) {
                   },
                   "Send it there anyway",
                 ),
-              stop && "This cannot be undone. ",
+              stop && (many(stop) ? "Each question needs its answer. " : "This cannot be undone. "),
               stop && button("plain", () => answerThere(p, stop), "Open the task and answer"),
               !p.to &&
                 p.ways?.map((way) => {
@@ -2725,7 +2731,8 @@ const sound = (name) => /\.(m4a|wav|mp3|caf|aiff)$/.test(name);
 function setFiles(names) {
   attached = names;
   if (!report) saved("files", JSON.stringify(names));
-  markDraft();
+  hold();
+  drawLine();
   if (picker)
     drawFiles(); // the user writes in the search field of a list
   else fill();
@@ -2914,8 +2921,23 @@ const places = (g) => ({
   project: named(g.project)?.path || "",
   also: g.also.map((name) => named(name)?.path).filter(Boolean),
 });
+// The text and the files of a draft that the hub did not take yet. They outlive the page.
+const unsaved = JSON.parse(saved("unsaved") || "{}");
+function release(hub) {
+  delete unsaved[hub];
+  saved("unsaved", JSON.stringify(unsaved));
+}
+function hold() {
+  if (!report?.hub || report.begun) return;
+  const text = allWords();
+  if (!text.trim() && !attached.length) return release(report.hub); // the hub keeps the last text
+  if (text === report.text && `${attached}` === `${report.files}`) return release(report.hub);
+  unsaved[report.hub] = { text, files: attached };
+  saved("unsaved", JSON.stringify(unsaved));
+}
 // The text outlives the page, also with its places.
 function keep() {
+  hold();
   if (!report) saved("pieces", JSON.stringify({ pieces, routing, byHand }));
   queueMicrotask(draw); // the list shows where the text goes
 }
@@ -2928,13 +2950,20 @@ function dropRouting() {
   keep();
   fill();
 }
-// All words, as the user corrected them.
-const allWords = () =>
-  solo()
-    ? $("text").value
-    : routing && pieces.every((p) => p.text === p.first)
-      ? routing.text
-      : pieces.map((p) => p.text).join("\n");
+// The text of the router with the corrections of the user, and where each piece stands in it.
+function joined() {
+  const at = [];
+  let out = "",
+    last = 0;
+  for (const p of pieces) {
+    out += routing.text.slice(last, p.at);
+    at.push(out.length);
+    out += p.text;
+    last = p.at + p.first.length;
+  }
+  return [out + routing.text.slice(last), at];
+}
+const allWords = () => (solo() ? $("text").value : joined()[0]);
 // All pieces are one text again.
 function rejoin() {
   if (!solo()) {
@@ -2946,13 +2975,19 @@ function rejoin() {
   settings = byHand = false;
   dropRouting();
 }
+const nothing = () => ({ pieces: [blank()], routing: null, byHand: false });
+function emptyLine() {
+  $("text").value = "";
+  if (!report) saved("new", "");
+  ({ pieces, routing, byHand } = nothing());
+  keep();
+}
 function doneReading() {
-  routing = null;
-  if (!report) {
+  if (report) routing = null;
+  else {
     for (const file of attached) post("forget", { file });
+    emptyLine();
     setFiles([]);
-    $("text").value = "";
-    saved("new", "");
   }
   $("new").close();
 }
@@ -3010,11 +3045,12 @@ function settle() {
     found = got.parts
       .map((part, n) => ({ ...part, n }))
       .filter((part) => part.ways[0].to !== "question")
-      .map(({ ways, n, text }) => ({
+      .map(({ ways, n, text, at }) => ({
         ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0])),
         n,
         text,
         first: text,
+        at,
       })),
     // A longer rest can be an order that the router did not understand, so the user sees it.
     long = got.reply ? [] : got.rest.filter((one) => one.length > 15 && one.includes(" "));
@@ -3029,34 +3065,43 @@ function settle() {
   nth = 0;
   picker = "";
   if (found.length) {
-    pieces = [...found, ...long.map((one) => ({ ...blank(), to: "skip", text: one, first: one }))].sort(
-      (a, b) => text.indexOf(a.text) - text.indexOf(b.text),
-    );
-    if (solo() && pieces[0].to === "all") pieces[0].to = "";
+    // A rest can have the same words as a part, so it is the first place outside the parts.
+    const free = (one, from = 0) => {
+      const at = text.indexOf(one, from);
+      const inside = got.parts.find((p) => at < p.at + p.text.length && p.at < at + one.length);
+      return inside ? free(one, inside.at + inside.text.length) : at;
+    };
+    const left = long.map((one) => ({ ...blank(), to: "skip", text: one, first: one, at: free(one) }));
+    pieces = [...found, ...left].sort((a, b) => a.at - b.at);
+    if (pieces.length === 1) {
+      if (pieces[0].to === "all") pieces[0].to = "";
+      pieces[0].split = !!got.reply; // the question to the router does not go to an agent
+    }
   }
-  // One piece stays in the field, with all the words of the user.
   keep();
-  markDraft();
+  drawLine();
 }
 function answerThere(p, x) {
+  const named = mentioned(textOf(p)).map((name) => setup.projects.find((one) => one.name === name).space),
+    theirs = [report?.space, ...named].find((s) => setup.private.includes(s));
+  if (theirs && (x.account !== theirs || x.space !== theirs))
+    return note(`This text is ${theirs}, and the task is not.`);
   const field = `${key(x)}/0`;
   drafts[field] = [drafts[field], textOf(p).trim()].filter(Boolean).join("\n");
   saved("drafts", JSON.stringify(drafts));
-  if (solo()) {
-    $("text").value = "";
-    if (!report) saved("new", "");
-    pieces = [blank()];
-    routing = null;
-  } else {
+  if (pieces.length === 1) emptyLine();
+  else {
+    p.text = "";
+    const [text, at] = joined();
+    routing.text = text;
+    pieces.forEach((q, i) => {
+      Object.assign(q, { at: at[i], first: q.text });
+    });
     pieces = pieces.filter((q) => q !== p);
-    pieces[0].first = null; // the text of the router has the moved words
-    if (solo()) {
-      $("text").value = pieces[0].text;
-      if (!report) saved("new", pieces[0].text);
-    }
+    pieces[0].split = true;
     nth = 0;
+    keep();
   }
-  keep();
   goTo(key(x));
   draw(true);
 }
@@ -3066,6 +3111,7 @@ function handedOver(found, text, files) {
     found.begun = true;
     delete drafts[found.draft];
     saved("drafts", JSON.stringify(drafts));
+    release(found.hub);
     return;
   }
   const same = saved("new") === text,
@@ -3075,40 +3121,37 @@ function handedOver(found, text, files) {
   if (report) {
     report.kept.attached = rest;
     if (!same) return;
-    const empty = { pieces: [blank()], routing: null, byHand: false };
-    Object.assign(report.kept, empty);
-    saved("pieces", JSON.stringify(empty));
+    Object.assign(report.kept, nothing());
+    saved("pieces", JSON.stringify(nothing()));
     return;
   }
   attached = rest;
-  if (!same) return;
-  $("text").value = "";
-  pieces = [blank()];
-  routing = null;
-  byHand = false;
-  keep();
+  if (same) emptyLine();
 }
+const foldersIn = (words) => mentioned(words).map((name) => named(name).path);
+let ticket = ""; // the same one until the hub replies, so that a second push sends nothing twice
 async function sendAll() {
   const found = report, // the user can close the line before the reply, and open it again
     text = $("text").value,
     files = attached,
     common = pieces.filter((p) => p.to === "all").map((p) => p.text.trim()),
     live = pieces.filter(lives),
+    used = [],
     first = live.filter((p, i) => p.to !== "task" || live.findIndex((q) => q.task === p.task) === i),
     parts = first.map((p) => {
       const group = p.to === "task" ? live.filter((q) => q.task === p.task) : [p],
         words = [...group.map((q) => textOf(q).trim()), ...common].join("\n\n"),
         part = group.map((q) => q.n).filter((n) => n !== undefined);
-      if (p.to === "task")
-        return p.asked
-          ? { do: "answer", task: p.task, question: p.asked, text: words, part }
-          : { do: "add", task: p.task, text: words, part };
+      if (p.to === "task") {
+        const to = p.asked ? { do: "answer", question: p.asked } : { do: "add" };
+        return { ...to, task: p.task, text: words, named: foldersIn(words), part };
+      }
       const g = guess(p);
-      saved(`launch ${g.home || ""}`, g.launch);
-      if (!found) saved("project", g.project);
+      used.push(g);
       return {
         do: "begin",
         text: words,
+        named: foldersIn(common.join("\n")),
         ...places(g),
         launch: g.launch,
         workspace: g.workspace,
@@ -3120,8 +3163,15 @@ async function sendAll() {
       };
     }),
     was = { text: allWords(), pieces, routing, byHand, files };
+  // After all parts: the next one must get what the page showed, not the choice of the last one.
+  for (const g of used) {
+    saved(`launch ${g.home || ""}`, g.launch);
+    if (!found) saved("project", g.project);
+  }
   leaves(files);
+  ticket ||= crypto.randomUUID();
   const got = await post("send", {
+    ticket,
     input: routing?.id,
     text: was.text,
     parts,
@@ -3131,28 +3181,19 @@ async function sendAll() {
   });
   starting = false;
   if (!got) return fill();
+  ticket = "";
   outgoing[got.id] = was;
   handedOver(found, text, files);
-  markDraft();
   if ($("new").open && report === found) $("new").close();
   else fill();
   drawLine();
 }
 async function takeBack(id) {
-  const body = await post("unsend", { id });
+  const body = await post("unsend", { id }); // the text is in Drafts now, also if this page does not get the reply
   if (!body) return;
+  if (body.draft) return note("The text is in Drafts again.");
+  if ($("new").open || $("text").value.trim() || attached.length) return note("The text is in Drafts.");
   const was = outgoing[id] || body; // another page can have sent it
-  if (body.draft) {
-    const words = { draft: body.draft, text: was.text, files: was.files, seen: body.seen || [] };
-    if (await post("draft", words)) note("The text is in Drafts again.");
-    return;
-  }
-  if ($("new").open || $("text").value.trim() || attached.length) {
-    // The next text is in the line already.
-    if (await post("later", { parts: body.parts, text: was.text, files: was.files }))
-      note("The text is in Drafts.");
-    return;
-  }
   $("text").value = was.text;
   saved("new", was.text);
   setFiles(was.files);
@@ -3161,6 +3202,7 @@ async function takeBack(id) {
   byHand = !!was.byHand;
   keep();
   compose();
+  post("draft", { draft: body.saved, delete: true, keep: true });
 }
 
 // The line at the bottom: what goes out, and the way to say the next thing.
@@ -3340,8 +3382,6 @@ visualViewport.onresize = visualViewport.onscroll = () => {
   $("new").style.setProperty("--height", `${height}px`);
   $("new").style.setProperty("--top", `${offsetTop}px`);
 };
-const markDraft = () => drawLine();
-const unsaved = {}; // the text and the files of a draft that the hub did not take
 function compose(found) {
   if ($("new").open) return;
   if (found) {
@@ -3384,8 +3424,9 @@ $("text").value = saved("new");
 if (saved("pieces")) ({ pieces, routing, byHand } = JSON.parse(saved("pieces")));
 $("text").oninput = () => {
   if (!report) saved("new", $("text").value);
+  hold();
   changed("new");
-  markDraft();
+  drawLine();
   picker = words = "";
   fill();
 };
@@ -3420,7 +3461,7 @@ $("new").onclose = () => {
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
       unsaved[hub] = { text: now, files: attached };
       post("draft", { draft: hub, text: now, files: attached, seen: files }).then(
-        (taken) => taken && delete unsaved[hub],
+        (taken) => taken && release(hub),
       );
     }
     ({ pieces, routing, byHand, attached } = report.kept);

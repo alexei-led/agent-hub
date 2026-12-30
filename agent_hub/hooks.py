@@ -139,7 +139,7 @@ def claude(store: Store) -> int:
         if not task:  # did the user act in a session that the page showed as blocked?
             log.write("prompt.submitted", source, session=agent.session)
         if source not in ("notice", "background"):
-            store.prompted(agent.conversation, source)
+            store.prompted(agent.conversation, source, task["question"] if task else None)
         elif task:
             log.write("turn.started", source, task=task["id"])
         return 0

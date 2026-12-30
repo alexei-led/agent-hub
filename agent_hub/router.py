@@ -38,7 +38,8 @@ EOF
 - `… or …`: you are not sure. Give the two best places, and the user selects.
 - `all`: an order that is for all the other parts, such as a prohibition without its own place.
 - `question`: the user asks you something about the tasks. Answer it with
-  `agent-hub route 41 --answer 'text'`. If the text also has work, give `--answer 'text' -` and the parts.
+  `agent-hub route 41 --answer 'text'`. If the text also has work, run `agent-hub route 41 - --answer 'text'` with the
+  parts on stdin. Give the question as a part too, so that it does not go to an agent.
 
 After the colon stands an exact quote from the text, on one line. The hub refuses other words, because the agent
 gets the words of the user, not yours. So:
@@ -237,7 +238,8 @@ def divide(text: str, answer: str) -> tuple[list[dict[str, Any]], list[str]]:
         ]
         if len(ways) > 1 and any(way["to"] in ("all", "question") for way in ways):
             raise HubError("'or' takes only tasks and new work")
-        parts.append((span, {"text": text[slice(*span)], "ways": ways}))
+        at = len(text[: span[0]].encode("utf-16-le")) // 2  # as JavaScript counts
+        parts.append((span, {"text": text[slice(*span)], "at": at, "ways": ways}))
     rest, last = [], 0
     for start, end in [*sorted(taken), (len(text), len(text))]:
         between = text[last:start].strip(" \t\r\n.,;:!?—–-…")

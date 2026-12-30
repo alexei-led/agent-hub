@@ -1034,6 +1034,8 @@ def test_a_task_waits_for_another_one_and_wakes(store):
         store.wait(lead, "", other)
     with pytest.raises(HubError, match="has ended"):
         store.tell(lead, other, "Thanks")
+    with pytest.raises(HubError, match="your task .* has ended"):
+        store.tell(PEER, mine, "Thanks")
 
 
 def test_a_message_of_a_task_is_no_word_of_the_user(store):
@@ -1043,6 +1045,7 @@ def test_a_message_of_a_task_is_no_word_of_the_user(store):
     store.listen("conv-1", 10)
     assert store.claim("conv-1", 10) == ""  # it waits for the user, not for this task
     store.prompted("conv-1", "peer")  # another channel between agents
+    store.prompted("conv-1", "user", question - 1)  # typed before the agent asked this
     assert store.task(mine)["question"] == question
     store.answer(mine, question, "No")
     store.listen("conv-1", 11)
@@ -1067,6 +1070,13 @@ def test_the_hook_never_types_a_message_of_a_task(store, monkeypatch, capfd):
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
     monkeypatch.setattr(hooks, "reader_gone", lambda _: False)
     assert hooks.claude(store) == 2 and "> Ready" in capfd.readouterr().err
+    pi = replace(lead, kind="pi")
+    store.register(pi)
+    store.wait(pi, "", other)
+    store.stopped("conv-1", "")
+    store.tell(PEER, mine, "Merge it")
+    hooks.pi(store, "listen", "conv-1", "")
+    assert json.loads(capfd.readouterr().out)["from"] == "hub"
 
 
 def test_a_drop_and_its_undo_keep_who_waits_for_whom(store, monkeypatch):
@@ -1534,6 +1544,7 @@ def test_the_parts_have_only_words_of_the_user(answer, parts, rest):
             router.divide(TEXT, answer)
         return
     found, left = router.divide(TEXT, answer)
+    assert all(TEXT[part["at"] :].startswith(part["text"]) for part in found)
     assert [(part["ways"][0]["to"], part["text"]) for part in found] == parts and left == rest
 
 
@@ -1582,12 +1593,14 @@ def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, mo
         {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": [1]},
         {"do": "add", "task": gone, "text": "Fix it"},
     ]
-    order = {"input": number, "text": "Yes. Add a filter. Fix it", "parts": parts, "files": []}
+    order = {"input": number, "text": "Yes. Add a filter. Fix it", "parts": parts, "files": [], "ticket": "a"}
     code, reply = hub("POST", "/api/send", order)
     assert code == 200, reply
+    assert hub("POST", "/api/send", order) == (code, reply)  # the page did not get the first reply
     assert not post_out(store, lambda: None) and store.task(asks)["question"] == question
     taken = json.loads(hub("POST", "/api/unsend", {"id": json.loads(reply)["id"]})[1])
-    assert taken["text"] == order["text"]
+    assert taken["text"] == order["text"] == store.draft(taken["saved"])["text"]
+    store.drop_draft(taken["saved"])
     sent = json.loads(hub("POST", "/api/send", order)[1])["id"]
     hub("POST", "/api/hurry", {"id": sent})
     monkeypatch.setitem(SENDS, "add", (addressed, lambda *_: (_ for _ in ()).throw(HubError("closed"))))
@@ -1651,6 +1664,8 @@ def test_autopilot_does_not_overtake_the_user(hub, store):
     part = {"do": "answer", "task": task, "question": question, "text": "No"}
     number = json.loads(hub("POST", "/api/send", {"parts": [part]})[1])["id"]
     assert store.steer() == []
+    with pytest.raises(HubError, match="the user answers"):
+        store.answer(task, question, "Yes", "autopilot")  # it looked before the user sent
     store.unqueue(number)
     assert store.steer() == []  # its time starts again
     store.db.execute("update task set autopilot=1")
@@ -1675,6 +1690,10 @@ def test_a_draft_goes_out_one_time_and_keeps_its_account_and_files(
     [kept] = store.drafts()
     assert (kept["text"], kept["space"]) == ("Fix it", "work") and json.loads(kept["files"]) != [picture]
     assert files.find(json.loads(kept["files"])[0]).read_bytes() == files.find(picture).read_bytes()
+    other = store.start(replace(WORKER, account="personal"), "Mine", "/w", [])
+    both = [{"do": "add", "task": number, "text": "See the picture"} for number in (task, other)]
+    code, reply = hub("POST", "/api/send", {"parts": both, "files": [picture]})
+    assert code == 409 and "different accounts" in json.loads(reply)["error"]
     empty = {"do": "answer", "task": task, "question": None, "text": " "}
     assert hub("POST", "/api/send", {"parts": [empty]})[0] == 409
 
@@ -1691,12 +1710,32 @@ def test_the_router_does_not_learn_a_private_name(store, accounts, tmp_path, mon
     assert store.score() == []  # it said that it does not know the repository
 
 
-def test_what_cannot_be_undone_needs_its_own_answer(hub, store):
+@pytest.mark.parametrize(
+    ("count", "guard", "why"), [(1, "release", "cannot be undone"), (2, "", "more than one question")]
+)
+def test_some_questions_need_their_own_answer(hub, store, count, guard, why):
     task = store.start(LEAD, "Release", "/w", [])
-    store.need(LEAD, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])], "release")
+    store.need(LEAD, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])] * count, guard)
     part = {"do": "answer", "task": task, "question": store.task(task)["question"], "text": "Yes"}
     code, reply = hub("POST", "/api/send", {"parts": [part], "files": []})
-    assert code == 409 and "cannot be undone" in json.loads(reply)["error"] and not store.outbox()
+    assert code == 409 and why in json.loads(reply)["error"] and not store.outbox()
+
+
+def test_an_answer_starts_a_closed_session(hub, store, accounts, agterm, monkeypatch, tmp_path):
+    task = store.start(WORKER, "Release", str(tmp_path), [])
+    store.need(WORKER, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])])
+    order = {"task": task, "question": store.task(task)["question"], "text": "Yes"}
+
+    def closed(*_):
+        raise term.TerminalError("agterm does not answer")
+
+    monkeypatch.setattr(term, "open_session", closed)
+    assert place(hub, "answer", order)[0] == 409
+    assert store.task(task)["question"] == order["question"]  # no session: the question stays
+    monkeypatch.setattr(term, "open_session", lambda *_: "S30")
+    code, reply = place(hub, "answer", order)
+    assert code == 200, reply
+    assert store.task(task)["session"] == "S30" and "Yes" in [m["text"] for m in store.messages(task)]
 
 
 @pytest.mark.parametrize(
@@ -1724,7 +1763,12 @@ def test_a_text_of_a_private_account_stays_there(
     monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine), Path(theirs)])
     monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
     draft = store.add_draft("Secret plan", space="work", author="claude")
-    for whose in ({"project": theirs}, {"project": mine, "also": [theirs]}, {"draft": draft}):
+    for whose in (
+        {"project": theirs},
+        {"project": mine, "also": [theirs]},
+        {"draft": draft},
+        {"named": [theirs]},
+    ):
         text = {"text": "Secret plan", **whose}
         code, reply = hub("POST", "/api/route", {**text, "account": "personal"})
         assert (code, routed) == (409, []) and "must not read" in json.loads(reply)["error"]
@@ -1735,7 +1779,12 @@ def test_a_text_of_a_private_account_stays_there(
     assert code == 409 and "this text is work" in json.loads(reply)["error"]
     assert not store.messages(task) and len(store.drafts()) == 1
     store.db.execute("update task set account='work', state='done', seen=1 where id=?", (task,))
-    hub("POST", "/api/later", {"text": "Also this", "files": [], "parts": [{"do": "add", "task": task}]})
+    store.db.execute("update task set space='work' where id=?", (task,))
+    agterm.pop("S1")
+    parts = [{"do": "add", "task": task, "text": "Also this"}]
+    code, reply = hub("POST", "/api/send", {"parts": parts})
+    assert code == 200, reply
+    hub("POST", "/api/unsend", json.loads(reply))
     assert [row["space"] for row in store.drafts()] == ["work", "work"]
     begun = json.loads(place(hub, "begin", {**order, "launch": "claude work"})[1])["task"]
     assert store.task(begun)["space"] == "work"  # in a personal repository, but other accounts cannot read it

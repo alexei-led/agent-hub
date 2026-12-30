@@ -146,10 +146,15 @@ def copies(names: list[str]) -> list[str]:
     """For a draft whose files a task has too: each of them can go without the other."""
     made = []
     for name in names:
-        with suppress(HubError, OSError):
+        with suppress(HubError):  # the file is gone
             old = find(name)
             new = fresh(old.suffix.lstrip("."))
-            new.write_bytes(old.read_bytes())
+            try:
+                log.append(new, "")  # with the rights for the user only
+                new.write_bytes(old.read_bytes())
+            except OSError as error:
+                log.failed("server.error", error, call="copy")
+                new = old  # one file for both is better than none
             made.append(new.name)
     return made
 
