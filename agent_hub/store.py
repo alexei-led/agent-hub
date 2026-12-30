@@ -66,6 +66,9 @@ create table if not exists change(task integer not null references task(id), at 
 create table if not exists place(
   task integer not null references task(id), checkout text not null, folder text not null, branch text not null,
   primary key(task, folder, branch));
+create table if not exists draft(
+  id integer primary key, at real not null, text text not null, project text not null, space text not null,
+  author text not null);
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
 create index if not exists task_conversation on task(conversation, id);
@@ -293,6 +296,32 @@ class Store:
             self._set(task_id, state="working")
             self._say(task_id, "user", "task", f"{text}\n\n{more}".strip())
             return task_id
+
+    # Drafts: texts that wait until the user starts a task with them
+
+    def drafts(self) -> list[sqlite3.Row]:
+        return self.db.execute("select * from draft order by id desc").fetchall()
+
+    def add_draft(self, text: str, project: str, space: str, author: str) -> int:
+        """author is the agent that wrote it, or empty for the user: Start makes the text the user's words."""
+        if not text.strip():
+            raise HubError("the draft is empty")
+        with self.write():
+            cursor = self.db.execute(
+                "insert into draft(at,text,project,space,author) values(?,?,?,?,?)",
+                (time.time(), text.strip(), project, space, author),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def edit_draft(self, number: int, text: str) -> None:
+        """An empty text deletes it."""
+        with self.write():
+            if text.strip():
+                found = self.db.execute("update draft set text=? where id=?", (text.strip(), number))
+            else:
+                found = self.db.execute("delete from draft where id=?", (number,))
+            if not found.rowcount:
+                raise HubError("this draft is gone")
 
     def resume(self, agent: Agent, task_id: int) -> None:
         with self.write():

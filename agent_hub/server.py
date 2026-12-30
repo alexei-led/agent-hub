@@ -171,6 +171,7 @@ class View:
             ]
             return {
                 "now": tasks,
+                "drafts": [dict(row) for row in self.store.drafts()],
                 "sessions": others,
                 "trouble": trouble,
                 "spaces": list(accounts.accounts),
@@ -730,7 +731,12 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
     if name == "select":
         term.ctl("session", "select", "--target", str(body["session"]))
     elif name == "begin":
-        return {"task": begin(store, body, reread)}
+        task = begin(store, body, reread)
+        if body.get("draft"):
+            store.edit_draft(int(body["draft"]), "")
+        return {"task": task}
+    elif name == "draft":
+        store.edit_draft(int(body["draft"]), str(body["text"]))
     elif name == "track":
         type_in(store, str(body["session"]), TRACK, new=True)
     elif name == "say":
