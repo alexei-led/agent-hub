@@ -1582,12 +1582,13 @@ def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, mo
         {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": [1]},
         {"do": "add", "task": gone, "text": "Fix it"},
     ]
-    code, reply = hub("POST", "/api/send", {"input": number, "parts": parts, "files": []})
+    order = {"input": number, "text": "Yes. Add a filter. Fix it", "parts": parts, "files": []}
+    code, reply = hub("POST", "/api/send", order)
     assert code == 200, reply
     assert not post_out(store, lambda: None) and store.task(asks)["question"] == question
     taken = json.loads(hub("POST", "/api/unsend", {"id": json.loads(reply)["id"]})[1])
-    assert [part["text"] for part in taken["parts"]] == ["Yes", "Add a filter", "Fix it"]
-    sent = json.loads(hub("POST", "/api/send", {"input": number, "parts": parts, "files": []})[1])["id"]
+    assert taken["text"] == order["text"]
+    sent = json.loads(hub("POST", "/api/send", order)[1])["id"]
     hub("POST", "/api/hurry", {"id": sent})
     monkeypatch.setitem(SENDS, "add", (addressed, lambda *_: (_ for _ in ()).throw(HubError("closed"))))
     assert post_out(store, lambda: None) and not post_out(store, lambda: None)
@@ -1733,6 +1734,9 @@ def test_a_text_of_a_private_account_stays_there(
     code, reply = place(hub, "begin", {**order, "launch": "claude personal"})
     assert code == 409 and "this text is work" in json.loads(reply)["error"]
     assert not store.messages(task) and len(store.drafts()) == 1
+    store.db.execute("update task set account='work', state='done', seen=1 where id=?", (task,))
+    hub("POST", "/api/later", {"text": "Also this", "files": [], "parts": [{"do": "add", "task": task}]})
+    assert [row["space"] for row in store.drafts()] == ["work", "work"]
     begun = json.loads(place(hub, "begin", {**order, "launch": "claude work"})[1])["task"]
     assert store.task(begun)["space"] == "work"  # in a personal repository, but other accounts cannot read it
     store.register(Agent("claude", "S20", "P20", "conv-21", "work"))  # a different agent in the same session

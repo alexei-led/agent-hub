@@ -1018,6 +1018,8 @@ function whose(x) {
   if (x) return x.id ? { task: x.id } : { session: x.session };
   if (!setup) return { account: "", draft: report?.hub };
   const g = guess();
+  // In the view of a private account, a text without a repository is its work.
+  if (!report && !g.told && setup.private.includes(space)) return { account: space, space };
   return { account: g.launch.split(" ")[1] || "", ...places(g), draft: report?.hub };
 }
 function spokenOrNot() {
@@ -2498,12 +2500,13 @@ const ready = () => {
 };
 // After dictation the text goes to the router without a push, but not to an account that is only a guess.
 const asksAlone = () => {
+  if (byHand || !ready()) return false;
   const g = guess(pieces[0]);
-  return ready() && !byHand && (state.spaces.length < 2 || [space, g.told && g.home].includes(routerOf()));
+  return state.spaces.length < 2 || [space, g.told && g.home].includes(routerOf());
 };
 const reads = () => !!routing && routing.into === report && !routing.done && !routing.late;
-const replied = () => !!routing?.done && !routing.parts; // an answer, and nothing to send
 const placed = () => byHand || !solo() || !!routing?.parts || !ready();
+const replied = () => !!routing?.reply && !placed(); // an answer, and nothing to send
 function fill() {
   if (!setup || !$("new").open) return;
   nth = Math.min(nth, pieces.length - 1);
@@ -2558,7 +2561,7 @@ function fill() {
         : voice
           ? "The agent gets your text, not the voice note."
           : "");
-  $("text").readOnly = locked() || reads();
+  $("text").readOnly = (starting && report === leaving) || reads();
   $("start").disabled = held || reads() || (solo() && !text) || !!why;
   $("start").replaceChildren(
     reads()
@@ -2599,7 +2602,13 @@ function drawPlaces(shown) {
   const look = JSON.stringify([
     shown,
     nth,
-    pieces.map((p) => [shown && aim(p), p.ways, !!guarded(p), p.to, moved(p)]),
+    pieces.map((p) => [
+      shown && aim(p),
+      p.ways?.map((way) => aim(placeOf(way))),
+      !!guarded(p),
+      p.to,
+      moved(p),
+    ]),
     starting,
     solo(),
     routing?.left,
@@ -2641,6 +2650,7 @@ function drawPlaces(shown) {
                 "aria-label": `Text for: ${name}`,
                 oninput: (e) => {
                   p.text = e.target.value;
+                  changed("new"); // "As spoken" would remove this correction
                   keep();
                   fill();
                 },
@@ -2678,17 +2688,18 @@ function drawPlaces(shown) {
               stop && "This cannot be undone. ",
               stop && button("plain", () => answerThere(p, stop), "Open the task and answer"),
               !p.to &&
-                p.ways?.map((way) =>
-                  button(
+                p.ways?.map((way) => {
+                  const to = placeOf(way); // with the question that this button names
+                  return button(
                     "plain",
                     () => {
-                      Object.assign(p, placeOf(way), { ways: null });
+                      Object.assign(p, to, { ways: null });
                       keep();
                       fill();
                     },
-                    way.to === "task" ? aim(placeOf(way))[2] : `New task${way.name ? ` in ${way.name}` : ""}`,
-                  ),
-                ),
+                    way.to === "task" ? aim(to)[2] : `New task${way.name ? ` in ${way.name}` : ""}`,
+                  );
+                }),
             ),
         );
       });
@@ -2936,9 +2947,13 @@ function rejoin() {
   dropRouting();
 }
 function doneReading() {
-  $("text").value = "";
-  if (!report) saved("new", "");
   routing = null;
+  if (!report) {
+    for (const file of attached) post("forget", { file });
+    setFiles([]);
+    $("text").value = "";
+    saved("new", "");
+  }
   $("new").close();
 }
 async function askRouter() {
@@ -3032,7 +3047,15 @@ function answerThere(p, x) {
     if (!report) saved("new", "");
     pieces = [blank()];
     routing = null;
-  } else p.to = "skip";
+  } else {
+    pieces = pieces.filter((q) => q !== p);
+    pieces[0].first = null; // the text of the router has the moved words
+    if (solo()) {
+      $("text").value = pieces[0].text;
+      if (!report) saved("new", pieces[0].text);
+    }
+    nth = 0;
+  }
   keep();
   goTo(key(x));
   draw(true);
@@ -3096,9 +3119,16 @@ async function sendAll() {
         part,
       };
     }),
-    was = { text: allWords(), pieces, routing, byHand, files, where: whereOf(parts) };
+    was = { text: allWords(), pieces, routing, byHand, files };
   leaves(files);
-  const got = await post("send", { input: routing?.id, parts, files, draft: found?.hub, seen: found?.files });
+  const got = await post("send", {
+    input: routing?.id,
+    text: was.text,
+    parts,
+    files,
+    draft: found?.hub,
+    seen: found?.files,
+  });
   starting = false;
   if (!got) return fill();
   outgoing[got.id] = was;
@@ -3108,22 +3138,10 @@ async function sendAll() {
   else fill();
   drawLine();
 }
-// Whose work the parts are, so that a draft of them stays private.
-function whereOf(parts) {
-  const known = [...state.now, ...other],
-    secret = parts.find((p) => setup?.private.includes(known.find((x) => x.id === p.task)?.space)),
-    all = [...new Set(parts.flatMap((p) => (p.project ? [p.project, ...(p.also || [])] : [])))];
-  return secret ? { task: secret.task } : { project: all[0] || "", also: all.slice(1) };
-}
 async function takeBack(id) {
-  if (!setup) await choosing;
   const body = await post("unsend", { id });
   if (!body) return;
-  const was = outgoing[id] || {
-    text: body.parts.map((p) => p.text).join("\n\n"),
-    files: body.files || [],
-    where: whereOf(body.parts),
-  };
+  const was = outgoing[id] || body; // another page can have sent it
   if (body.draft) {
     const words = { draft: body.draft, text: was.text, files: was.files, seen: body.seen || [] };
     if (await post("draft", words)) note("The text is in Drafts again.");
@@ -3131,7 +3149,7 @@ async function takeBack(id) {
   }
   if ($("new").open || $("text").value.trim() || attached.length) {
     // The next text is in the line already.
-    if (await post("later", { ...was.where, text: was.text, files: was.files }))
+    if (await post("later", { parts: body.parts, text: was.text, files: was.files }))
       note("The text is in Drafts.");
     return;
   }

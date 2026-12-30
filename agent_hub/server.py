@@ -792,7 +792,8 @@ def send(store: Store, body: dict[str, Any]) -> int:
         SENDS[part["do"]][0](store, {**part, **shared})
     if shared["files"] and len({place(store, accounts, part) for part in parts}) > 1:
         raise HubError("the files would go to different accounts: send the texts one by one")
-    return store.queue({**shared, "input": body.get("input"), "parts": parts}, TAKE_BACK)
+    text = str(body.get("text") or "")  # Undo gives it back, also to a page that did not send it
+    return store.queue({**shared, "input": body.get("input"), "text": text, "parts": parts}, TAKE_BACK)
 
 
 def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] | None = None) -> bool:
@@ -975,7 +976,10 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return heard(store, str(body["file"]), bool(body.get("cancel")))
     elif name == "later":
         # The user writes the next text already.
-        project, space = draft_place(store, config.load(), body)
+        accounts = config.load()
+        project, space = draft_place(store, accounts, body)
+        for part in body.get("parts") or []:  # Undo: the text stays as private as its places
+            space = space or place(store, accounts, part)
         store.add_draft(str(body.get("text") or ""), project, space, files=list(map(str, body["files"])))
     elif name == "correct":
         return corrected(store, body)
