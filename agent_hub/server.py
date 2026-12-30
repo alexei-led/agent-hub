@@ -185,7 +185,7 @@ class View:
                 "inputs": [
                     {
                         **dict(row),
-                        "parts": self._named(json.loads(row["parts"])),
+                        "parts": self._named(json.loads(row["parts"]), accounts),
                         "rest": json.loads(row["rest"]),
                     }
                     for row in self.store.inputs()
@@ -199,10 +199,12 @@ class View:
                 "port": self.port,
             }
 
-    def _named(self, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """A finished task is not in the state, so its title comes with the proposal."""
+    def _named(self, parts: list[dict[str, Any]], accounts: config.Config) -> list[dict[str, Any]]:
+        """A finished task is not in the state, so its title and its private account come with the proposal."""
         for way in (way for part in parts for way in part["ways"] if way["to"] == "task"):
-            way["title"] = self.store.task(way["task"])["title"]
+            task = self.store.task(way["task"])
+            way["title"] = task["title"]
+            way["owner"] = task["space"] if accounts.private(task["space"]) else ""
         return parts
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
@@ -689,8 +691,12 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
 
 
 def reserved(store: Store, accounts: config.Config, body: dict[str, Any]) -> set[str]:
-    """The private accounts whose work is in a text: by its repositories, and by the agent that wrote the draft."""
-    paths = [str(path) for path in (body.get("project"), *(body.get("also") or [])) if path]
+    """The private accounts whose work is in a text: by its repositories, and by the agent that wrote the draft.
+
+    named has the repositories that the words name, also if the text goes to a task that exists.
+    """
+    paths = [body.get("project"), *(body.get("also") or []), *(body.get("named") or [])]
+    paths = [str(path) for path in paths if path]
     spaces = {accounts.owner(path, []) for path in paths}
     if body.get("draft"):
         spaces.add(store.draft(int(body["draft"]))["space"])
@@ -715,6 +721,12 @@ def addressed(store: Store, body: dict[str, Any]) -> sqlite3.Row:
     mine(task, reserved(store, config.load(), body))
     if task["question"]:
         raise HubError("this task asks you something: open it and answer first")
+    reachable(store, task)
+    return task
+
+
+def reachable(store: Store, task: sqlite3.Row) -> None:
+    """An open session can have a different agent or conversation now, for example after /clear."""
     if node := term.sessions().get(task["session"]):
         now = store.current(task["conversation"]) if task["conversation"] else None
         if now and now["id"] != task["id"]:
@@ -723,7 +735,6 @@ def addressed(store: Store, body: dict[str, Any]) -> sqlite3.Row:
         known = lives and lives.conversation == task["conversation"] and term.agent(node) == task["kind"]
         if task["conversation"] and not known:
             raise HubError("the agent of this task cannot take messages: look at its terminal")
-    return task
 
 
 def add(store: Store, body: dict[str, Any], reread: Reread) -> int:
@@ -750,18 +761,30 @@ def confirm(store: Store, body: dict[str, Any]) -> sqlite3.Row:
         raise HubError("the answer is empty")
     if not task["question"] or task["question"] != body.get("question"):
         raise HubError("the question changed, read the new one first")
-    if store.message(task["question"])["guarded"]:
+    asked = store.message(task["question"])
+    if len(json.loads(asked["decisions"])) > 1:
+        raise HubError(f"“{task['title']}” asks more than one question: open it and answer each")
+    if asked["guarded"]:
         raise HubError(
             f"“{task['title']}” asks for something that cannot be undone: open it and answer there"
         )
     mine(task, reserved(store, config.load(), body))
+    reachable(store, task)
     return task
 
 
-def settle(store: Store, body: dict[str, Any], _: Reread) -> int:
+def settle(store: Store, body: dict[str, Any], reread: Reread) -> int:
+    """The answer to a question. A closed session starts again, and its agent then reads the answer there."""
     task = confirm(store, body)
     text = "\n\n".join(filter(None, [str(body["text"]).strip(), files.told(body.get("files") or [])]))
-    store.answer(task["id"], task["question"], text)
+
+    def answer() -> None:
+        store.answer(task["id"], task["question"], text)
+
+    if task["session"] in term.sessions():
+        answer()
+    else:
+        proceed(store, task, reread, answer)
     return task["id"]
 
 
@@ -775,25 +798,45 @@ SENDS: dict[str, tuple[Callable[..., Any], Callable[[Store, dict[str, Any], Rere
 def place(store: Store, accounts: config.Config, body: dict[str, Any]) -> str:
     """The private account that has the work of a text, by the place to which it goes, or empty."""
     task = store.task(int(body["task"])) if body.get("task") else None
-    names = [task["space"], task["account"]] if task else [str(body.get("launch") or " ").split(" ")[1]]
-    return min({*reserved(store, accounts, body), *filter(accounts.private, names)}, default="")
+    # An agent of a private account can also have other work, so its account counts only if nobody owns the folder.
+    agent = str(body.get("launch") or " ").split(" ")[1]
+    owner = task["space"] if task else accounts.owner(str(body.get("project") or ""), []) or agent
+    return min({*reserved(store, accounts, body), *filter(accounts.private, [owner])}, default="")
+
+
+def order_of(part: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:
+    """A part can be private work also if the draft is not."""
+    return {**part, **shared, "space": shared["space"] or part.get("space") or ""}
 
 
 def send(store: Store, body: dict[str, Any]) -> int:
     """Texts for some places. They go out in some seconds, so that the user can take them back."""
+    text, ticket = str(body.get("text") or ""), str(body.get("ticket") or "")
+    if known := store.queued(ticket, text):
+        return known
     accounts = config.load()
     shared = {"draft": body.get("draft"), "files": body.get("files") or [], "seen": body.get("seen") or []}
+    shared["base"] = body.get("base")
     # The draft can go before the texts do, and they stay as private as it was.
     shared["space"] = min(reserved(store, accounts, {"draft": shared["draft"]}), default="")
     parts = [{**part, "state": "", "fault": ""} for part in body["parts"]]
     if not parts:
         raise HubError("there is nothing to send")
     for part in parts:
-        SENDS[part["do"]][0](store, {**part, **shared})
-    if shared["files"] and len({place(store, accounts, part) for part in parts}) > 1:
+        SENDS[part["do"]][0](store, order_of(part, shared))
+    owners = {place(store, accounts, order_of(part, shared)) for part in parts}
+    if shared["files"] and len(owners) > 1:
         raise HubError("the files would go to different accounts: send the texts one by one")
-    text = str(body.get("text") or "")  # Undo gives it back, also to a page that did not send it
-    return store.queue({**shared, "input": body.get("input"), "text": text, "parts": parts}, TAKE_BACK)
+    order = {
+        **shared,
+        "input": body.get("input"),
+        "ticket": ticket,
+        # Undo makes a draft of the full text, as private as the places of its parts.
+        "text": text or "\n\n".join(str(part["text"]) for part in parts),
+        "whose": max(owners),
+        "parts": parts,
+    }
+    return store.queue(order, TAKE_BACK)
 
 
 def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] | None = None) -> bool:
@@ -805,7 +848,7 @@ def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] |
     for number, part in enumerate(body["parts"]):
         if part["state"] in ("done", "failed"):
             continue
-        order, fault, sent = {**part, **shared}, "", 0
+        order, fault, sent = order_of(part, shared), "", 0
         if part["state"]:
             fault = "the hub stopped while it sent this: look if the agent has it"
         else:
@@ -820,6 +863,8 @@ def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] |
                 log.failed("server.error", error, call="send")
                 fault = "the hub had an error"
         if fault:
+            if part["do"] == "answer" and store.task(part["task"])["question"] == part["question"]:
+                store.autopilot(part["task"], False)  # the user decided: autopilot must not say the opposite
             kept = files.copies(body["files"])
             store.add_draft(
                 part["text"], str(part.get("project") or ""), place(store, accounts, order), files=kept
@@ -848,7 +893,7 @@ def judge(store: Store, accounts: config.Config, number: int | None, part: dict[
         chosen = "new" if secret else f"new {names.get(part['project'], '')}"
     for nth in mine:  # two phrases for one task go out as one
         ways = [
-            f"task {way['task']}" if way["to"] == "task" else f"new {way.get('name', '')}"
+            f"task {way['task']}" if way["to"] == "task" else f"{way['to']} {way.get('name', '')}"
             for way in parts[nth]["ways"]
         ]
         store.judge(asked["account"], parts[nth]["text"], " or ".join(map(str.strip, ways)), chosen.strip())
@@ -876,8 +921,13 @@ def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
         raise HubError("the terminal has a draft or a dialog: finish it there, then try again")
 
 
-def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
-    """Continue a task whose session is closed, on the same agent, account and router profile."""
+def proceed(
+    store: Store, task: sqlite3.Row, reread: Reread, answer: Callable[[], None] = lambda: None
+) -> None:
+    """Continue a task whose session is closed, on the same agent, account and router profile.
+
+    answer runs when the session is open: if none opens, the question stays.
+    """
     sessions = term.sessions()
     if task["session"] in sessions:
         raise HubError("the session of this task is still open")
@@ -892,6 +942,7 @@ def proceed(store: Store, task: sqlite3.Row, reread: Reread) -> None:
     session = term.open_session(command, name, folder, task["workspace"] if known else "")
     with closes_on_fault(session):
         reread()
+        answer()
         store.continued(task["id"], session, command)
 
 
@@ -958,12 +1009,21 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return {"name": term.sessions().get(session, {}).get("name", "")}
     elif name == "draft":
         if body.get("delete"):
-            names = store.drop_draft(int(body["draft"]))
+            seen = (str(body["base"]), body["files"]) if "base" in body else None
+            names = store.drop_draft(int(body["draft"]), seen)
             if not body.get("keep"):  # the text on the page has them now
                 files.drop(names)
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
-            files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
+            number, text = int(body["draft"]), str(body["text"])
+            words = {name: body.get(name) for name in ("project", "space")}
+            space = min(reserved(store, config.load(), words), default="") if any(words.values()) else ""
+            if "base" in body and not store.has_draft(number):  # a different page sent or deleted it
+                project = str(body.get("project") or "")
+                names = files.copies(names)
+                moved = store.add_draft(text, project, space, files=names)
+                return {"moved": moved, "files": names}
+            files.drop(store.edit_draft(number, text, names, seen, body.get("base"), space))
     elif name == "listen":
         voice.ready()  # not after the user spoke
 
@@ -976,10 +1036,7 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return heard(store, str(body["file"]), bool(body.get("cancel")))
     elif name == "later":
         # The user writes the next text already.
-        accounts = config.load()
-        project, space = draft_place(store, accounts, body)
-        for part in body.get("parts") or []:  # Undo: the text stays as private as its places
-            space = space or place(store, accounts, part)
+        project, space = draft_place(store, config.load(), body)
         store.add_draft(str(body.get("text") or ""), project, space, files=list(map(str, body["files"])))
     elif name == "correct":
         return corrected(store, body)
@@ -1017,7 +1074,9 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
     elif name == "send":
         return {"id": send(store, body)}
     elif name == "unsend":
-        return store.unqueue(int(body["id"]))
+        back = store.unqueue(int(body["id"]))
+        files.drop(back.get("gone", []))
+        return back
     elif name == "hurry":
         store.hurry(int(body["id"]))
     elif name == "undo":

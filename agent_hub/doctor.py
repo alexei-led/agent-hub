@@ -103,6 +103,10 @@ class Doctor:
             store = trace.open_store()
             state = store.db.execute("pragma quick_check").fetchone()[0]
             store.db.execute("select count(*) from task").fetchone()
+            if not store.db.execute("select 1 from sqlite_master where name='outbox'").fetchone():
+                old = ("db.old", "the tables of this version", "a database of an older version")
+                self.add(*old, "agent-hub peers", "store.py")  # each other command adds the tables
+                return None
         except (sqlite3.Error, OSError) as error:
             self.broken_database(type(error).__name__)
             return None

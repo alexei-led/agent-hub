@@ -270,6 +270,8 @@ def route(store: Store, args: argparse.Namespace) -> int:
             way["project"] = known[way["name"]]
     if not parts and not args.answer.strip():
         raise HubError("there are no parts")
+    if any(part["ways"][0]["to"] == "question" for part in parts) and not args.answer.strip():
+        raise HubError("answer the question of the user: agent-hub route N - --answer 'text'")
     store.routed(args.input, session, parts, rest if parts else [], args.answer)
     router.answered(accounts, asked["account"])
     left = f" You left out: {'; '.join(rest)}. If this has content, tell the user." if parts and rest else ""

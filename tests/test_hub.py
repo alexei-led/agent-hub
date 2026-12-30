@@ -1034,6 +1034,8 @@ def test_a_task_waits_for_another_one_and_wakes(store):
         store.wait(lead, "", other)
     with pytest.raises(HubError, match="has ended"):
         store.tell(lead, other, "Thanks")
+    with pytest.raises(HubError, match="your task .* has ended"):
+        store.tell(PEER, mine, "Thanks")
 
 
 def test_a_message_of_a_task_is_no_word_of_the_user(store):
@@ -1043,6 +1045,7 @@ def test_a_message_of_a_task_is_no_word_of_the_user(store):
     store.listen("conv-1", 10)
     assert store.claim("conv-1", 10) == ""  # it waits for the user, not for this task
     store.prompted("conv-1", "peer")  # another channel between agents
+    store.prompted("conv-1", "user", question - 1)  # typed before the agent asked this
     assert store.task(mine)["question"] == question
     store.answer(mine, question, "No")
     store.listen("conv-1", 11)
@@ -1067,6 +1070,13 @@ def test_the_hook_never_types_a_message_of_a_task(store, monkeypatch, capfd):
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
     monkeypatch.setattr(hooks, "reader_gone", lambda _: False)
     assert hooks.claude(store) == 2 and "> Ready" in capfd.readouterr().err
+    pi = replace(lead, kind="pi")
+    store.register(pi)
+    store.wait(pi, "", other)
+    store.stopped("conv-1", "")
+    store.tell(PEER, mine, "Merge it")
+    hooks.pi(store, "listen", "conv-1", "")
+    assert json.loads(capfd.readouterr().out)["from"] == "hub"
 
 
 def test_a_drop_and_its_undo_keep_who_waits_for_whom(store, monkeypatch):
@@ -1534,6 +1544,7 @@ def test_the_parts_have_only_words_of_the_user(answer, parts, rest):
             router.divide(TEXT, answer)
         return
     found, left = router.divide(TEXT, answer)
+    assert all(TEXT[part["at"] :].startswith(part["text"]) for part in found)
     assert [(part["ways"][0]["to"], part["text"]) for part in found] == parts and left == rest
 
 
@@ -1557,14 +1568,15 @@ def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypat
     assert (shown["id"], shown["rest"], shown["parts"][0]["ways"]) == (
         number,
         ["Also"],
-        [{"to": "task", "task": task, "title": "Fix sign-in"}],
+        [{"to": "task", "task": task, "title": "Fix sign-in", "owner": ""}],
     )
     with pytest.raises(HubError, match="not open"):
         answer(str(number), "--answer", "Again")
     assert len(store.messages(task)) == 0  # only the user sends the text
 
 
-def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, monkeypatch, tmp_path):
+def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, agterm, routed, monkeypatch, tmp_path):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     mine = str(tmp_path / "code/app")
     monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine)])
     monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
@@ -1582,12 +1594,14 @@ def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, routed, mo
         {"do": "begin", "project": mine, "launch": "claude personal", "text": "Add a filter", "part": [1]},
         {"do": "add", "task": gone, "text": "Fix it"},
     ]
-    order = {"input": number, "text": "Yes. Add a filter. Fix it", "parts": parts, "files": []}
+    order = {"input": number, "text": "Yes. Add a filter. Fix it", "parts": parts, "files": [], "ticket": "a"}
     code, reply = hub("POST", "/api/send", order)
     assert code == 200, reply
+    assert hub("POST", "/api/send", order) == (code, reply)  # the page did not get the first reply
     assert not post_out(store, lambda: None) and store.task(asks)["question"] == question
     taken = json.loads(hub("POST", "/api/unsend", {"id": json.loads(reply)["id"]})[1])
-    assert taken["text"] == order["text"]
+    assert taken["text"] == order["text"] == store.draft(taken["saved"])["text"]
+    store.drop_draft(taken["saved"])
     sent = json.loads(hub("POST", "/api/send", order)[1])["id"]
     hub("POST", "/api/hurry", {"id": sent})
     monkeypatch.setitem(SENDS, "add", (addressed, lambda *_: (_ for _ in ()).throw(HubError("closed"))))
@@ -1642,7 +1656,8 @@ def test_news_since_the_last_word_of_the_user(store, monkeypatch, capsys):
     assert "long ago" in capsys.readouterr().out
 
 
-def test_autopilot_does_not_overtake_the_user(hub, store):
+def test_autopilot_does_not_overtake_the_user(hub, store, agterm):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     task = store.start(LEAD, "Merge", "/w", [])
     question = ask(store, task)
     store.autopilot(task, True)
@@ -1651,10 +1666,26 @@ def test_autopilot_does_not_overtake_the_user(hub, store):
     part = {"do": "answer", "task": task, "question": question, "text": "No"}
     number = json.loads(hub("POST", "/api/send", {"parts": [part]})[1])["id"]
     assert store.steer() == []
+    with pytest.raises(HubError, match="the user answers"):
+        store.answer(task, question, "Yes", "autopilot")  # it looked before the user sent
     store.unqueue(number)
     assert store.steer() == []  # its time starts again
     store.db.execute("update task set autopilot=1")
-    assert len(store.steer()) == 1
+    number = json.loads(hub("POST", "/api/send", {"parts": [part]})[1])["id"]
+    agterm["S1"]["foreground"] = ["zsh"]  # the agent ended, so the answer cannot go
+    store.hurry(number)
+    assert post_out(store, lambda: None) and store.task(task)["question"] == question
+    assert store.steer() == []  # the user said no
+    for by in ("router", "autopilot"):
+        store.autopilot(task, True)
+        store.db.execute("update task set autopilot=1")
+        number = store.ask_router("personal", "S20", "No, do not merge")
+        assert store.steer() == []  # the text that the router reads can be the answer
+        parts, rest = router.divide(
+            "No, do not merge", f"{'task ' + str(task) if by == 'router' else 'new'}: No"
+        )
+        store.routed(number, "S20", parts, rest, "")
+        assert len(store.steer()) == (by == "autopilot")
 
 
 def test_a_draft_goes_out_one_time_and_keeps_its_account_and_files(
@@ -1675,6 +1706,10 @@ def test_a_draft_goes_out_one_time_and_keeps_its_account_and_files(
     [kept] = store.drafts()
     assert (kept["text"], kept["space"]) == ("Fix it", "work") and json.loads(kept["files"]) != [picture]
     assert files.find(json.loads(kept["files"])[0]).read_bytes() == files.find(picture).read_bytes()
+    other = store.start(replace(WORKER, account="personal"), "Mine", "/w", [])
+    both = [{"do": "add", "task": number, "text": "See the picture"} for number in (task, other)]
+    code, reply = hub("POST", "/api/send", {"parts": both, "files": [picture]})
+    assert code == 409 and "different accounts" in json.loads(reply)["error"]
     empty = {"do": "answer", "task": task, "question": None, "text": " "}
     assert hub("POST", "/api/send", {"parts": [empty]})[0] == 409
 
@@ -1691,12 +1726,32 @@ def test_the_router_does_not_learn_a_private_name(store, accounts, tmp_path, mon
     assert store.score() == []  # it said that it does not know the repository
 
 
-def test_what_cannot_be_undone_needs_its_own_answer(hub, store):
+@pytest.mark.parametrize(
+    ("count", "guard", "why"), [(1, "release", "cannot be undone"), (2, "", "more than one question")]
+)
+def test_some_questions_need_their_own_answer(hub, store, count, guard, why):
     task = store.start(LEAD, "Release", "/w", [])
-    store.need(LEAD, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])], "release")
+    store.need(LEAD, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])] * count, guard)
     part = {"do": "answer", "task": task, "question": store.task(task)["question"], "text": "Yes"}
     code, reply = hub("POST", "/api/send", {"parts": [part], "files": []})
-    assert code == 409 and "cannot be undone" in json.loads(reply)["error"] and not store.outbox()
+    assert code == 409 and why in json.loads(reply)["error"] and not store.outbox()
+
+
+def test_an_answer_starts_a_closed_session(hub, store, accounts, agterm, monkeypatch, tmp_path):
+    task = store.start(WORKER, "Release", str(tmp_path), [])
+    store.need(WORKER, [brief.decision("Release 2.0?", "Users get it.", ["Yes", "No"])])
+    order = {"task": task, "question": store.task(task)["question"], "text": "Yes"}
+
+    def closed(*_):
+        raise term.TerminalError("agterm does not answer")
+
+    monkeypatch.setattr(term, "open_session", closed)
+    assert place(hub, "answer", order)[0] == 409
+    assert store.task(task)["question"] == order["question"]  # no session: the question stays
+    monkeypatch.setattr(term, "open_session", lambda *_: "S30")
+    code, reply = place(hub, "answer", order)
+    assert code == 200, reply
+    assert store.task(task)["session"] == "S30" and "Yes" in [m["text"] for m in store.messages(task)]
 
 
 @pytest.mark.parametrize(
@@ -1724,7 +1779,13 @@ def test_a_text_of_a_private_account_stays_there(
     monkeypatch.setattr(Config, "folders_with_code", lambda _: [Path(mine), Path(theirs)])
     monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
     draft = store.add_draft("Secret plan", space="work", author="claude")
-    for whose in ({"project": theirs}, {"project": mine, "also": [theirs]}, {"draft": draft}):
+    for whose in (
+        {"project": theirs},
+        {"project": mine, "also": [theirs]},
+        {"draft": draft},
+        {"named": [theirs]},
+        {"space": "work"},
+    ):
         text = {"text": "Secret plan", **whose}
         code, reply = hub("POST", "/api/route", {**text, "account": "personal"})
         assert (code, routed) == (409, []) and "must not read" in json.loads(reply)["error"]
@@ -1735,8 +1796,14 @@ def test_a_text_of_a_private_account_stays_there(
     assert code == 409 and "this text is work" in json.loads(reply)["error"]
     assert not store.messages(task) and len(store.drafts()) == 1
     store.db.execute("update task set account='work', state='done', seen=1 where id=?", (task,))
-    hub("POST", "/api/later", {"text": "Also this", "files": [], "parts": [{"do": "add", "task": task}]})
-    assert [row["space"] for row in store.drafts()] == ["work", "work"]
+    agterm.pop("S1")
+    parts = [{"do": "add", "task": task, "text": "Also this"}]
+    for space in ("personal", "work"):  # an agent of the private account can also have a personal task
+        store.db.execute("update task set space=? where id=?", (space, task))
+        code, reply = hub("POST", "/api/send", {"parts": parts})
+        assert code == 200, reply
+        hub("POST", "/api/unsend", json.loads(reply))
+    assert sorted(row["space"] for row in store.drafts()) == ["", "work", "work"]
     begun = json.loads(place(hub, "begin", {**order, "launch": "claude work"})[1])["task"]
     assert store.task(begun)["space"] == "work"  # in a personal repository, but other accounts cannot read it
     store.register(Agent("claude", "S20", "P20", "conv-21", "work"))  # a different agent in the same session
@@ -1774,18 +1841,19 @@ def test_a_text_joins_a_task_one_time(hub, store, task, agterm):
     draft = store.add_draft("Also the CSV")
     text = {"task": task, "text": "Also the CSV", "draft": draft}
     assert place(hub, "add", text)[0] == 409 and store.task(task)["question"] == question
-    store.answer(task, question, "Yes")
     store.register(replace(LEAD, conversation="conv-2"))  # after /clear
-    code, reply = place(hub, "add", text)
-    assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
-    store.register(LEAD)
+    answer = {"task": task, "question": question, "text": "Yes"}
+    for do, order in (("answer", answer), ("add", text)):
+        code, reply = place(hub, do, order)
+        assert code == 409 and "cannot take messages" in json.loads(reply)["error"]
+        store.answer(task, question, "Yes") if do == "answer" else store.register(LEAD)
     assert place(hub, "add", text)[0] == 200
     before = len(store.messages(task))
     assert place(hub, "add", text)[0] == 409  # from a second page
     assert len(store.messages(task)) == before and "Also the CSV" in store.messages(task)[-1]["text"]
 
 
-def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
+def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, accounts, agterm):
     agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     old, new, extra = (files.keep(PNG) for _ in range(3))
     draft = store.add_draft("Fix", files=[old])
@@ -1796,11 +1864,26 @@ def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
     assert not (files.folder() / old).exists() and files.find(new)
     assert hub("POST", "/api/draft", {**save, "files": [old]})[0] == 200  # and one that still shows it
     assert json.loads(store.draft(draft)["files"]) == [new]
+    order = {
+        **save,
+        "text": "Fix that",
+        "files": [new],
+        "seen": [new],
+        "base": "Fix",
+    }  # it has the first text
+    assert hub("POST", "/api/draft", order)[0] == 200
+    assert [row["text"] for row in store.drafts()] == ["Fix it", "Fix that"]
     store.edit_draft(draft, "Fix it", [new, extra], [new])
     assert place(hub, "add", {"task": task, "text": "Fix it", "files": [new], "draft": draft})[0] == 200
     assert json.loads(store.draft(draft)["files"]) == [extra]
     store.drop_draft(draft)
     assert store.add_draft("Next") != draft  # an old page must not find a new draft under this number
+    [draft] = [row["id"] for row in store.drafts() if row["text"] == "Next"]
+    assert hub("POST", "/api/draft", {"draft": draft, "text": "Next", "space": "work"})[0] == 200
+    assert store.draft(draft)["space"] == "work"  # it goes to a private task now
+    code, reply = hub("POST", "/api/draft", {**order, "text": "Late words", "space": "work", "files": []})
+    assert code == 200 and json.loads(reply)["moved"]
+    assert ("Late words", "work") in [(row["text"], row["space"]) for row in store.drafts()]
 
 
 def test_a_shortcut_key_can_only_add(monkeypatch, tmp_path):

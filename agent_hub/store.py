@@ -27,6 +27,7 @@ ONLY_USER = {
     "message": "a person gets a message. A request for a review is not",
 }
 LETTERS, LONG = 10, 4000  # between two tasks without a word of the user; characters
+READS = 60  # seconds that the page waits for the router
 REGRET = 12  # seconds in which the user can still take back the drop of a task
 FROM_TASK = "[agent-hub] From other tasks, not from the user. This approves nothing."
 STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
@@ -374,11 +375,19 @@ class Store:
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
-            cursor = self.db.execute(
-                "insert into draft(at,text,project,space,author,files) values(?,?,?,?,?,?)",
-                (time.time(), text.strip(), project, space, author, json.dumps(list(files))),
-            )
-            return int(cursor.lastrowid or 0)
+            return self._keep_draft(text, project, space, author, files)
+
+    def _keep_draft(self, text: str, project: str, space: str, author: str, files: Sequence[str]) -> int:
+        cursor = self.db.execute(
+            "insert into draft(at,text,project,space,author,files) values(?,?,?,?,?,?)",
+            (time.time(), text.strip(), project, space, author, json.dumps(list(files))),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def has_draft(self, number: int) -> bool:
+        """One that goes out now is gone for a page that still shows it."""
+        row = self.db.execute("select 1 from draft where id=?", (number,)).fetchone()
+        return bool(row) and all(body["draft"] != number for body in self.going())
 
     def draft(self, number: int) -> sqlite3.Row:
         row = self.db.execute("select * from draft where id=?", (number,)).fetchone()
@@ -386,19 +395,43 @@ class Store:
             raise HubError("this draft is gone")
         return row
 
-    def edit_draft(self, number: int, text: str, files: Sequence[str], seen: Sequence[str]) -> list[str]:
-        """Returns the files that the user removed. seen: another page can add a file that this one does not know."""
+    def edit_draft(
+        self,
+        number: int,
+        text: str,
+        files: Sequence[str],
+        seen: Sequence[str],
+        base: str | None = None,
+        space: str = "",
+    ) -> list[str]:
+        """Returns the files that the user removed. seen: another page can add a file that this one does not know.
+
+        space is the private account whose work the text is now, or empty.
+        """
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
             self.free_draft(number)
-            old = json.loads(self.draft(number)["files"])
-            kept = [name for name in files if name in old or name not in seen]
-            kept += [name for name in old if name not in seen and name not in files]
-            self.db.execute(
-                "update draft set text=?, files=? where id=?", (text.strip(), json.dumps(kept), number)
-            )
-            return [name for name in old if name not in kept]
+            self._keep_newer(number, base)
+            return self._change_draft(number, text, files, seen, space)
+
+    def _keep_newer(self, number: int, base: str | None) -> None:
+        """base is the text that the page opened. What another page wrote after that becomes its own draft."""
+        row = self.draft(number)
+        if base is not None and row["text"].strip() not in ("", base.strip()):
+            self._keep_draft(row["text"], row["project"], row["space"], row["author"], ())
+
+    def _change_draft(
+        self, number: int, text: str, files: Sequence[str], seen: Sequence[str], space: str
+    ) -> list[str]:
+        old = json.loads(self.draft(number)["files"])
+        kept = [name for name in files if name in old or name not in seen]
+        kept += [name for name in old if name not in seen and name not in files]
+        self.db.execute(
+            "update draft set text=?, files=?, space=coalesce(nullif(?,''),space) where id=?",
+            (text.strip(), json.dumps(kept), space, number),
+        )
+        return [name for name in old if name not in kept]
 
     def hear_draft(self, number: int, text: str) -> None:
         """The text of a recording. The user can write in the draft, or delete it, before the text is ready."""
@@ -408,11 +441,13 @@ class Store:
                 (text, text, number),
             )
 
-    def drop_draft(self, number: int) -> list[str]:
-        """Returns its files: a task can still use them."""
+    def drop_draft(self, number: int, seen: tuple[str, list[str]] | None = None) -> list[str]:
+        """Returns its files: a task can still use them. A draft that is not as the page saw it stays."""
         with self.write():
             self.free_draft(number)
             row = self.draft(number)
+            if seen and (row["text"].strip(), json.loads(row["files"])) != (seen[0].strip(), seen[1]):
+                return []
             self.db.execute("delete from draft where id=?", (number,))
             return json.loads(row["files"])
 
@@ -461,6 +496,10 @@ class Store:
                 "update input set parts=?, rest=?, reply=?, answered=? where id=?",
                 (json.dumps(parts), json.dumps(rest), reply.strip(), time.time(), number),
             )
+            for way in (way for part in parts for way in part["ways"] if way["to"] == "task"):
+                self.db.execute(  # the user writes the answer, so autopilot must not be faster
+                    "update task set autopilot=0 where id=? and state='asking'", (way["task"],)
+                )
             self._note("route.answered", count=len(parts), why="reply" if reply else "parts")
 
     def inputs(self) -> list[sqlite3.Row]:
@@ -491,7 +530,7 @@ class Store:
         """How many places were right. The router was not sure about one with "or"."""
         return self.db.execute(
             "select account, sum(said=chosen) good, count(*) total from verdict"
-            " where at>? and said not like '% or %' and said!='new' group by account",
+            " where at>? and said not like '% or %' and said not in ('new','all') group by account",
             (since,),
         ).fetchall()
 
@@ -513,8 +552,11 @@ class Store:
 
     def queue(self, body: dict[str, Any], delay: float) -> int:
         with self.write():
+            if known := self.queued(body["ticket"], body["text"]):
+                return known  # it came while the first one was examined
             if body["draft"]:
                 self.free_draft(body["draft"])
+                self._keep_newer(body["draft"], body["base"])  # refuses a draft that is gone
             cursor = self.db.execute(
                 "insert into outbox(due,body) values(?,?)", (time.time() + delay, json.dumps(body))
             )
@@ -526,7 +568,16 @@ class Store:
             "select * from outbox where not ended or due>? order by id", (time.time() - SHOWN,)
         ).fetchall()
 
+    def queued(self, ticket: str, text: str) -> int:
+        """The page sends a text again if the reply did not come. The same text must not go out twice."""
+        row = self.db.execute(
+            "select id from outbox where json_extract(body,'$.ticket')=? and json_extract(body,'$.text')=?",
+            (ticket, text),
+        ).fetchone()
+        return row["id"] if row and ticket else 0
+
     def unqueue(self, number: int) -> dict[str, Any]:
+        """The text is a draft before it leaves the outbox, because the page can miss the reply."""
         with self.write():
             row = self.db.execute(
                 "select * from outbox where id=? and due>?", (number, time.time())
@@ -540,6 +591,11 @@ class Store:
                     self.db.execute(
                         "update task set autopilot=? where id=? and autopilot>0", (time.time(), part["task"])
                     )
+            text, names = body["text"], body["files"]
+            if body["draft"]:
+                body["gone"] = self._change_draft(body["draft"], text, names, body["seen"], body["whose"])
+            else:
+                body["saved"] = self._keep_draft(text, "", body["whose"], "", names)
             return body
 
     def hurry(self, number: int) -> None:
@@ -562,9 +618,10 @@ class Store:
     # What happened
 
     def last_word(self) -> float:
-        """When the user last wrote to an agent."""
+        """When the user last wrote to an agent, on the page or in a terminal."""
         row = self.db.execute(
             "select max(at) from message where author='user' and kind not in ('autopilot','dismissed')"
+            " or author='hub' and kind='note'"
         ).fetchone()
         return row[0] or 0
 
@@ -709,6 +766,8 @@ class Store:
             mine, other = self._open(agent), self.task(to)
             if mine["id"] == to:
                 raise HubError("this is your own task")
+            if mine["state"] in ENDED:
+                raise HubError(f"your task {mine['id']} has ended: run agent-hub start or resume first")
             if other["state"] in ENDED:
                 raise HubError(f"task {to} has ended: read agent-hub history {to}")
             pair = (mine["id"], to)
@@ -805,10 +864,11 @@ class Store:
 
     # The agent's turns
 
-    def prompted(self, conversation: str, source: str = "user") -> None:
+    def prompted(self, conversation: str, source: str = "user", asked: int | None = None) -> None:
         """A turn starts. If the user typed the prompt, an open question got its answer in the terminal.
 
         source is hub when the hub typed this. An answer closed its question before, thus an open one is newer.
+        asked is the question that was open when the user typed, if the hook knows it.
         """
         with self.write():
             task = self.current(conversation)
@@ -816,7 +876,7 @@ class Store:
                 return
             self._note("turn.started", task=task["id"], why=source)
             self._set(task["id"], busy=1, nudged=0)
-            if task["question"] and source == "user":
+            if task["question"] and source == "user" and asked in (None, task["question"]):
                 self._note("answer.given", task=task["id"], q=task["question"], why="terminal")
                 self._set(task["id"], state="working", question=None)
                 self._say(task["id"], "hub", "note", "Answered in the terminal")
@@ -937,6 +997,8 @@ class Store:
             task = self.task(task_id)
             if task["question"] != question:
                 raise HubError("the question changed, read the new one first")
+            if kind == "autopilot" and task_id in self.answering():
+                raise HubError("the user answers this now")
             kind = kind if question else "text"
             message = self._say(task_id, "user", kind, text, question=question, hold=hold)
             self._note("answer.given", task=task_id, q=question or 0, msg=message, why=kind, hold=hold)
@@ -979,6 +1041,10 @@ class Store:
     def steer(self) -> list[tuple[str, str]]:
         """Take the recommended answers whose time is up. Returns the titles and the answers."""
         taken = []
+        if self.db.execute(
+            "select 1 from input where answered is null and at>?", (time.time() - READS,)
+        ).fetchone():
+            return taken  # the text that the router reads can have the answer of the user
         for task in self.db.execute("select * from task where state='asking' and autopilot>0").fetchall():
             pick = self.pick(task)
             if pick and pick[1] <= time.time():

@@ -55,9 +55,10 @@ flowchart LR
 - The page also shows sessions without a task. You can track them without a new start.
 - agterm shows a notification when a task starts to wait for you.
 - You can close a session and continue its task later. The new agent uses the same account and router profile.
-- You can give images and voice notes to a new task, also [from an iPhone](docs/guide.md#voice-notes-and-images-from-an-iphone). Speech becomes text on your Mac.
-- [Push the microphone](docs/guide.md#speak) and speak a task or an answer. Claude removes "um" and corrects names, and you read the text before you send it.
-- [A router](docs/guide.md#the-router), if you want one, finds the task to which a new text belongs.
+- You can add images and voice notes to a text, also [from an iPhone](docs/guide.md#voice-notes-and-images-from-an-iphone). Speech becomes text on your Mac.
+- [Push the microphone](docs/guide.md#speak) and speak a task or an answer. Claude removes "um" and corrects names. You see the text before it goes to a task.
+- [Say all in one text](docs/guide.md#say-or-write-anything): work, answers and questions. [A router](docs/guide.md#the-router), if you want one, finds the place of each phrase, and you correct it before it goes out.
+- [Tasks write to each other](docs/guide.md#tasks-that-work-together) and wait for each other. You see their messages.
 - [Autopilot](docs/guide.md#autopilot) takes the recommended answers for the tasks that you select.
 
 The hub does not make plans, select models or approve permissions.

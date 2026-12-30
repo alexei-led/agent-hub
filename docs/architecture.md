@@ -170,7 +170,7 @@ sequenceDiagram
   Claude-->>Page: Corrected text
 ```
 
-A recording ends after 5 minutes, and the page then asks for its text. If no page asks for the level for 60 seconds, the hub ends the recording. Each recording is a draft before it becomes text. The page deletes this draft when the text is safe in a different place, thus nothing is lost if the page closes. The draft of an answer has the private account of its task or of the folder of its session. Without one, it has the account of the agent. The draft of a new task has the account of a private repository or a private draft that is in the window when the recording starts. An update of the hub waits until the draft has its text. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
+A recording ends after 5 minutes, and the page then asks for its text. If no page asks for the level for 60 seconds, the hub ends the recording. Each recording is a draft before it becomes text. The page deletes this draft when the text is safe in a different place, thus nothing is lost if the page closes. The draft of an answer has the private account of its task or of the folder of its session. Without one, it has the account of the agent. The draft of a text from the bottom of the page has the private account of its repository, its task, its draft or the view, as it was when the recording started. An update of the hub waits until the draft has its text. Claude runs without tools, settings and history. `agent-hub open` turns on `--file-drops` of agterm.
 
 The models of tinyasr are not in the package. `agent-hub voice --install` downloads them from one commit and compares their SHA-256. The hub operates without them.
 
@@ -191,7 +191,10 @@ sequenceDiagram
   Note over Page: You correct the places and push "Send"
   Page->>Server: The parts
   Server->>DB: outbox: due in 10 seconds
-  Note over Page: "Undo" gives the text back
+  opt You push "Undo"
+    Server->>DB: The text becomes a draft, the row goes
+    Page->>DB: Takes the text and deletes the draft
+  end
   Server->>Server: Starts tasks, adds texts, answers
 ```
 
@@ -201,7 +204,22 @@ If the router works, has a draft or is closed, the server types nothing and says
 
 The page can close after "Send": a thread of the server empties the outbox. It writes down each part before it sends it. A part that cannot go to its place becomes a draft. After a stop in the middle of a part, that part also becomes a draft, because the hub cannot know if the agent got it.
 
-An answer to a question with `--only-user` does not go through the outbox. You must open the question.
+"Undo" makes the draft in the same transaction, thus the text is safe if the page does not get the reply. If the reply to "Send" does not come, the page sends the text again with the same `ticket`, and the hub does not add it a second time.
+
+An answer to a question with `--only-user`, or to more than one question, does not go through the outbox. You must open the task. Autopilot does not answer a question while its answer is in the outbox or while the router reads a text. If the router says that a text is for the task, or if the answer cannot go, autopilot is off for the task.
+
+### Whose work a text is
+
+`reserved()` in `server.py` finds the private accounts of a text. The server examines this when the text goes in the outbox, and again when it goes out:
+
+| Field | Meaning |
+|---|---|
+| `project`, `also` | The repositories of a new task |
+| `named` | The repositories that the words name |
+| `space` | The private account of a task or repository that the user selected, or of the full text |
+| `draft` | The draft from which the text comes. It has its own `space` |
+
+The page keeps the account as `owner` of each phrase. Each phrase counts by its own words and its place. A phrase that names no repository and gets no place belongs to the account of the full text. Undo, a draft and "Back to one text" keep the account that the user selected, until the user selects a different place.
 
 ## Data
 
@@ -230,7 +248,7 @@ erDiagram
   }
   OUTBOX {
     real due
-    json body "the parts, and which of them went out"
+    json body "the full text, the parts, and which of them went out"
   }
   TASK {
     int id
@@ -351,6 +369,8 @@ The store writes its events after the commit, so a change that was rolled back i
 | The session closes | The task moves to "Session closed". You can continue or drop it. An open question stays in "Needs you". |
 | The new session has an agent of a different account | The agent does not get the task, and the page says why. |
 | The server cannot save a new task | It closes the new session. |
+| A text cannot go to its place | It becomes a draft, and the page says why. The other texts go out. |
+| Two pages change the same draft | The page sends the text that it opened. If the hub has a newer one, it keeps both. |
 | agterm does not answer | The page shows the error and the last known sessions. |
 | `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
 | `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |
@@ -362,7 +382,7 @@ The store writes its events after the commit, so a change that was rolled back i
 - The server takes a file only from its page, and finds the type in the content. It gives back only files with its own random names. Another site cannot show them.
 - Only a page on the port of the hub can start the microphone, thus not one that came through SSH. macOS shows its sign while the microphone is on.
 - The key of an iPhone shortcut has `restrict` and one fixed command in `authorized_keys`. A person with this key can put drafts on your page, but cannot start one.
-- The router reads your texts, thus it can propose the wrong place. It cannot send, start or approve: only your button does. The text goes to the task without changes.
+- The router reads your texts, thus it can propose the wrong place. It cannot send, start or approve: only your button does. The task gets your words. The hub adds only the phrase that is "For all the others".
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, the number of the task, and fixed requests to the agent. It does not type the text of other tasks.
 - The log and the reports have no text. A kept screen has the text of a terminal; the hub keeps none for a `private` account.
