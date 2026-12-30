@@ -13,6 +13,8 @@ from agent_hub import config, log, term
 from agent_hub.store import FROM_USER, Agent, HubError, Store
 
 POLL = 0.5
+# Seconds. A task from the page can come after its agent: the hub reads agterm first, which can be slow.
+ARRIVES = 40
 # How a prompt begins says who wrote it. The log keeps only this name, never the prompt.
 SOURCES = (
     ("[agent-hub] Autopilot", "autopilot"),
@@ -39,6 +41,18 @@ def reader_gone(fd: int) -> bool:
     poller = select.poll()
     poller.register(fd, select.POLLOUT)
     return any(event & (select.POLLERR | select.POLLHUP | select.POLLNVAL) for _, event in poller.poll(0))
+
+
+def task_comes(store: Store, conversation: str, fd: int) -> bool:
+    """If this agent can wait for messages now. A task that the agent opens itself has the hook of its own turn."""
+    if store.current(conversation):
+        return True
+    parent, end = os.getppid(), time.time() + ARRIVES
+    while time.time() < end and os.getppid() == parent and not reader_gone(fd):
+        if store.current(conversation):
+            return store.handed(conversation)
+        time.sleep(POLL)
+    return False
 
 
 def wait_for_user(store: Store, conversation: str, fd: int) -> str | None:
@@ -95,8 +109,11 @@ def claude(store: Store) -> int:
         elif task:
             log.write("turn.started", source, task=task["id"])
         return 0
-    if name == "SessionStart" and event.get("source") == "compact":
-        return 0
+    if name == "SessionStart":
+        if event.get("source") == "compact":
+            return 0
+        if not task_comes(store, agent.conversation, sys.stderr.fileno()):
+            return 0
     text = None
     if name == "Stop":
         words, model = last_turn(event)
@@ -149,7 +166,8 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
         if nudge:
             print(json.dumps({"from": "hub", "text": nudge}))
     elif action == "listen":
-        text = wait_for_user(store, conversation, sys.stdout.fileno())
+        fd = sys.stdout.fileno()
+        text = wait_for_user(store, conversation, fd) if task_comes(store, conversation, fd) else None
         if text:
             print(json.dumps({"from": "user", "text": text, **store.claimed}), flush=True)
     return 0

@@ -99,10 +99,12 @@ sequenceDiagram
   Note over Server: Finds the launch command for<br/>agent, account and router profile
   Server->>agterm: New session, same folder and workspace
   agterm->>Agent: Starts
-  Note over Agent: The hook gives task 12<br/>to the first agent in this session
+  Note over Agent: The hook gives task 12<br/>to the first agent of its<br/>kind and account in this session
   Server-->>Agent: Your text, or "read task 12"
   Agent->>agterm: agent-hub name: a short name for the session
 ```
+
+The agent can start before the server saves the task. The hook then waits up to 40 seconds for it. An agent of a different account or kind does not get the task.
 
 The server opens the session with a name from simple rules, because a new agent needs time to start. The name is only in agterm, not in the database: a continued task gets a new name. No session of a task gets the name `agent-hub`, because `agent-hub open` finds the hub by that name.
 
@@ -303,6 +305,8 @@ The store writes its events after the commit, so a change that was rolled back i
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
 | The session closes | The task moves to "Session closed". You can continue or drop it. An open question stays in "Needs you". |
+| The new session has an agent of a different account | The agent does not get the task, and the page says why. |
+| The server cannot save a new task | It closes the new session. |
 | agterm does not answer | The page shows the error and the last known sessions. |
 | `gh` is missing, or cannot read a repository | There is no hint from its pull requests. |
 | `config.json` has an error | The page shows the error. Agents do not get your answers until you correct the file. |

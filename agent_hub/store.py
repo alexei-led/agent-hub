@@ -182,20 +182,58 @@ class Store:
                 "update task set session=?, pane=?, account=?, router=?, workspace=? where conversation=?",
                 (agent.session, agent.pane, agent.account, agent.router, agent.workspace, agent.conversation),
             )
-            # The first agent in a session that begin() or continued() opened takes the task.
-            self.db.execute(
-                "update task set conversation=?, pane=?, kind=?, account=?, router=?, workspace=?"
-                " where session=? and conversation=''",
-                (
-                    agent.conversation,
-                    agent.pane,
-                    agent.kind,
-                    agent.account,
-                    agent.router,
-                    agent.workspace,
-                    agent.session,
-                ),
+            self._take(agent)
+
+    def _take(self, agent: Agent) -> None:
+        """The first agent in a session that begin() or continued() opened takes the task, on its account only."""
+        task = self.db.execute(
+            "select * from task where session=? and conversation='' and state not in ('done','failed')",
+            (agent.session,),
+        ).fetchone()
+        if not task:
+            return
+        if (agent.kind, agent.account) == (task["kind"], task["account"]):
+            self._set(
+                task["id"],
+                conversation=agent.conversation,
+                pane=agent.pane,
+                router=agent.router,
+                workspace=agent.workspace,
             )
+        elif not self.refused(task["id"]):
+            self._note("task.refused", task=task["id"], why="account")
+            self._say(
+                task["id"],
+                "hub",
+                "refused",
+                f"This session runs {agent.kind} {agent.account}, but the task is for {task['kind']}"
+                f" {task['account']}. The agent did not get it. Examine accounts and launch in config.json.",
+            )
+
+    def _arrived(self, session: str) -> None:
+        """The agent can be faster than the hub: it is in the session before the task."""
+        for row in self.db.execute("select * from pane where session=?", (session,)).fetchall():
+            self._take(Agent(**{key: row[key] for key in row.keys()}))  # noqa: SIM118
+
+    def handed(self, conversation: str) -> bool:
+        """The page gave this agent a task, and the agent has not read it yet."""
+        task = self.current(conversation)
+        return bool(task) and bool(
+            self.db.execute(
+                "select 1 from message where task=? and kind in ('task','resumed') and author='user'"
+                " and delivered is null",
+                (task["id"],),
+            ).fetchone()
+        )
+
+    def refused(self, task_id: int) -> str:
+        """Why the agent in the new session of this task did not get it."""
+        row = self.db.execute(
+            "select kind, text from message where task=? and author='hub' and kind in ('refused','resumed')"
+            " order by id desc limit 1",
+            (task_id,),
+        ).fetchone()
+        return row["text"] if row and row["kind"] == "refused" else ""
 
     def agent_in(self, pane: str) -> Agent | None:
         row = self.db.execute("select * from pane where pane=?", (pane,)).fetchone()
@@ -299,6 +337,7 @@ class Store:
             task_id = int(cursor.lastrowid or 0)
             self._set(task_id, state="working")
             self._say(task_id, "user", "task", f"{text}\n\n{more}".strip())
+            self._arrived(agent.session)
             return task_id
 
     # Drafts: texts that wait until the user starts a task with them
@@ -699,6 +738,7 @@ class Store:
                 "resumed",
                 f"Continue this task. Run agent-hub resume {task_id} first and read what was said.",
             )
+            self._arrived(session)
 
     def dismiss(self, task_id: int, done: bool = False) -> None:
         """The user ends the task without the agent. A task that is done stays as a result to read."""
@@ -744,6 +784,8 @@ class Store:
             self._set(task_id, state=state, question=asked if state == "asking" else None, note=note, seen=0)
             # The time of autopilot starts again, as after undo().
             self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
+            if not task["conversation"]:
+                self._arrived(task["session"])
 
     def unfinished(self, task_id: int) -> None:
         """The task is not finished, although it looks like it."""
