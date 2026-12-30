@@ -430,6 +430,8 @@ class View:
             ),
             "since": changes[-1]["at"] if changes else row["updated"],
             "changes": [dict(change) for change in changes],
+            "awaits": self.store.awaits(row["id"]),
+            "letters": [dict(letter) for letter in self.store.letters(row["id"])] if full else [],
             "helpers": sum(other.get("parent") == row["session"] for other in sessions.values()),
             "pick": self.store.pick(row),
             "finished": finished,

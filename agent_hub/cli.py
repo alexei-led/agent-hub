@@ -19,7 +19,7 @@ from agent_hub import __version__, brief, config, doctor, files, hooks, log, pho
 from agent_hub.install import install
 from agent_hub.microphone import microphone
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
+from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database, quoted
 
 NAME = "agent-hub"
 WORDS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*( [A-Za-z0-9][A-Za-z0-9-]*){1,3}")
@@ -59,17 +59,41 @@ def one(task: int, store: Store):
     return row
 
 
+def meets(store: Store, agent: Agent, number: int) -> None:
+    """Two tasks talk only if each agent, and all who can read its task, can read the other task too."""
+    accounts, mine, other = config.load(), store.current(agent.conversation), store.task(number)
+    if not mine:
+        raise HubError("this conversation has no task: run agent-hub start")
+    ours, theirs = (
+        accounts.recalls(other, agent, mine["space"]),
+        Agent(other["kind"], other["session"], other["pane"], other["conversation"], other["account"]),
+    )
+    if not ours or not accounts.recalls(mine, theirs, other["space"]):
+        raise HubError(f"task {number} is on a different account, and private work stays on its own")
+
+
 def show(row, store: Store, full: bool) -> str:
     refs = " ".join(json.loads(row["refs"]))
     head = f"task {row['id']} [{row['state']}] {row['title']} ({row['space']}, {row['project']}) {refs}"
     head = head.rstrip()
     if not full:
-        return f"{head}\n  {row['stage']}: {row['note']}".rstrip(": \n")
+        branches = ", ".join(
+            sorted({place["branch"] for place in store.places(row["id"]) if place["branch"]})
+        )
+        head += f" branch {branches}" if branches else ""
+        said = ": ".join(filter(None, (row["stage"], row["note"])))
+        return f"{head}\n  {said}" if said else head
     lines = [head, f"Goal: {row['goal']}"] if row["goal"] else [head]
-    for message in store.messages(row["id"]):
-        at = time.strftime("%m-%d %H:%M", time.localtime(message["at"]))
-        text = brief.render(json.loads(message["decisions"])) or message["text"]
-        lines.append(f"{at} {message['author']} {message['kind']}: {text}")
+    said = [
+        (m["at"], f"{m['author']} {m['kind']}", brief.render(json.loads(m["decisions"])) or m["text"])
+        for m in store.messages(row["id"])
+    ]
+    said += [
+        (m["at"], f"task {m['sender']} to task {m['task']}", "\n" + quoted(m["text"]))
+        for m in store.letters(row["id"])
+    ]
+    for when, who, text in sorted(said, key=lambda one: one[0]):
+        lines.append(f"{time.strftime('%m-%d %H:%M', time.localtime(when))} {who}: {text}")
     return "\n".join(lines)
 
 
@@ -308,7 +332,11 @@ def parser() -> argparse.ArgumentParser:
         + "; ".join(f"{k}: {v}" for k, v in ONLY_USER.items()),
     )
     wait = add("wait", "Say what outside the task it waits for; then end the turn.")
-    wait.add_argument("reason")
+    wait.add_argument("reason", nargs="?", default="")
+    wait.add_argument("--task", type=int, default=0, help="a task that wakes this one when it ends or writes")
+    tell = add("tell", "Write to the agent of another open task. It is not an approval.")
+    tell.add_argument("task", type=int)
+    tell.add_argument("text", help="the message, or - for stdin")
     finish = add("finish", "Hand in the result.")
     finish.add_argument("result")
     outcome = finish.add_mutually_exclusive_group(required=True)
@@ -423,6 +451,9 @@ def run(args: argparse.Namespace) -> int:
         number = store.start(agent, args.title, project, args.ref, space, config.checkout(project), args.goal)
         print(f"task {number} is open")
         print(store.recall(number, lambda row: accounts.recalls(row, agent, space)))
+        if near := [row for row in store.near(store.task(number)) if not accounts.closed(row, agent)]:
+            print("Other agents work in this repository now. Write to one with agent-hub tell NUMBER 'text':")
+            print("\n".join(show(row, store, False) for row in near))
     elif args.command == "resume":
         store.resume(agent, one(args.task, store)["id"])
         print(show(store.task(args.task), store, True))
@@ -444,7 +475,15 @@ def run(args: argparse.Namespace) -> int:
         store.need(agent, decisions, args.only_user)
         print("asked; end your turn now, the answer starts the next one")
     elif args.command == "wait":
-        store.wait(agent, args.reason)
+        if args.task:
+            meets(store, agent, args.task)
+        store.wait(agent, args.reason, args.task)
+        print(
+            "end your turn now" + (f", task {args.task} wakes you when it ends or writes" * bool(args.task))
+        )
+    elif args.command == "tell":
+        meets(store, agent, args.task)
+        print(store.tell(agent, args.task, sys.stdin.read() if args.text == "-" else args.text))
     elif args.command == "finish":
         store.finish(agent, args.result, args.good)
         print("handed in")
@@ -453,6 +492,10 @@ def run(args: argparse.Namespace) -> int:
     if task and folder:
         branch = config.git(folder, "branch", "--show-current")
         store.works_in(task["id"], config.checkout(folder), folder, branch)
+    # Next to "end your turn", an answer could be lost. The hook gives it when the turn ends.
+    waits = args.command == "wait" and args.task
+    if not waits and (mail := store.mail(agent.conversation)):
+        print(f"\n{mail}")
     return 0
 
 

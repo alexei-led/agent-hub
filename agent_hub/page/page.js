@@ -1508,8 +1508,24 @@ function mainCard(x) {
     "",
     [kind(x), x.state === "waiting" && ` · ${ago(x.since)}`, old],
     h2(oneLine(x.note || x.plan[x.step - 1] || x.stage) || "Starts"),
-    el("p", { class: "dim" }, "Nothing for you now. The agent asks when it needs you."),
+    awaited(x) || el("p", { class: "dim" }, "Nothing for you now. The agent asks when it needs you."),
     write(x, "Write to the agent"),
+  );
+}
+// The task that this one waits for. Without its session, only the user can go on.
+function awaited(x) {
+  const other = x.awaits && state.now.find((y) => y.id === x.awaits);
+  if (!other) return null;
+  const show = button("link", () => open(key(other), true), `Show task ${other.id}`);
+  return el(
+    "p",
+    { class: "dim" },
+    other.needs === "closed"
+      ? `The session of task ${other.id} is closed, so this one can wait for ever. `
+      : urgent(other)
+        ? `Task ${other.id} needs you first. `
+        : `Task ${other.id} wakes this agent. `,
+    show,
   );
 }
 const asked = (x, answer) => x.messages.find((m) => m.id === answer.question)?.text || "";
@@ -1615,8 +1631,19 @@ function complaint(x) {
   };
   return el("form", { class: "own", onsubmit: send }, field, el("button", { class: "plain send" }, "Report"));
 }
+const speaker = (m) =>
+  m.sender
+    ? `Task ${m.sender} to task ${m.task}`
+    : m.author === "user"
+      ? m.kind === "autopilot"
+        ? "Autopilot"
+        : "You"
+      : m.author === "hub"
+        ? "Hub"
+        : "Agent";
 function about(x) {
   const messages = x.messages || [],
+    said = [...messages, ...(x.letters || [])].sort((a, b) => a.at - b.at),
     last = messages.findLastIndex((m) => m.author === "user" && m.kind !== "autopilot"),
     news = messages
       .slice(last + 1)
@@ -1628,7 +1655,7 @@ function about(x) {
       .slice(-5),
     unread = messages.findLast((m) => m.author === "user" && m.kind !== "autopilot" && !m.delivered),
     answers = ended(x) ? messages.filter((m) => m.author === "user" && m.question && m.text !== SIMPLER) : [],
-    said = (m) => el("li", null, el("span", { class: "dim" }, asked(x, m)), " ", el("b", null, m.text)),
+    decision = (m) => el("li", null, el("span", { class: "dim" }, asked(x, m)), " ", el("b", null, m.text)),
     section = (name, ...inside) => el("section", null, el("h3", null, name), ...inside);
   if (!x.id) return null;
   return el(
@@ -1639,7 +1666,7 @@ function about(x) {
       !ended(x) &&
       x.needs !== "question" &&
       el("p", { class: "small dim" }, `Not picked up yet: ${unread.text}`),
-    answers.length > 0 && section("Decided", el("ul", { class: "news" }, answers.map(said))),
+    answers.length > 0 && section("Decided", el("ul", { class: "news" }, answers.map(decision))),
     !ended(x) &&
       news.length > 0 &&
       section(
@@ -1651,7 +1678,7 @@ function about(x) {
             m.kind === "stage"
               ? el("li", null, inline(m.text.replace(/^\w+: /, "")))
               : el("li", null, el("b", { class: "pilot" }, `Autopilot, ${clock(m.at)}: `), [
-                  ...said(m).childNodes,
+                  ...decision(m).childNodes,
                 ]),
           ),
         ),
@@ -1688,20 +1715,16 @@ function about(x) {
       x.left?.length > 0 &&
       section("Git", checks(x.left)),
     !ended(x) && section("Time", strip(x)),
-    messages.length > 0 &&
+    said.length > 0 &&
       el(
         "details",
         { open: saved("log") === "1", ontoggle: (e) => saved("log", e.target.open ? "1" : "") },
-        el("summary", null, `History · ${messages.length}`),
-        messages.map((m) =>
+        el("summary", null, `History · ${said.length}`),
+        said.map((m) =>
           el(
             "div",
             { class: "message" },
-            el(
-              "small",
-              { class: "dim" },
-              `${day(m.at)} ${clock(m.at)} · ${m.author === "user" ? (m.kind === "autopilot" ? "Autopilot" : "You") : m.author === "hub" ? "Hub" : "Agent"}`,
-            ),
+            el("small", { class: "dim" }, `${day(m.at)} ${clock(m.at)} · ${speaker(m)}`),
             markdown(m.text),
           ),
         ),
