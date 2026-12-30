@@ -785,16 +785,16 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
     elif name == "listen":
         voice.ready()  # not after the user spoke
 
-        def left(name: str) -> None:
+        def left(name: str, where: tuple[str, str]) -> None:
             with closing(Store(store.path)) as own:
-                heard(own, name)
+                recorded(own, name, where)
 
-        return {"file": microphone.start(place(store, config.load(), body), left)}
+        return {"file": microphone.start(draft_place(store, config.load(), body), left)}
     elif name == "heard":
         return heard(store, str(body["file"]), bool(body.get("cancel")))
     elif name == "later":
         # The window for a new task closed before its file came.
-        project, space = place(store, config.load(), body)
+        project, space = draft_place(store, config.load(), body)
         store.add_draft(str(body.get("text") or ""), project, space, files=[str(body["file"])])
     elif name == "correct":
         return corrected(store, body)
@@ -856,45 +856,55 @@ def number(asked: Any) -> int:
     return task if isinstance(task, int) else 0
 
 
-def account_of(store: Store, body: dict[str, Any]) -> str:
-    """The account of the task or the session that the user answers."""
+def answered(store: Store, body: dict[str, Any]) -> tuple[str, str]:
+    """The account that gets this answer, and the folder of its session."""
     if body.get("task"):
-        return store.task(int(body["task"]))["account"] or ""
+        return store.task(int(body["task"]))["account"] or "", ""
     node = term.sessions().get(str(body["session"]), {})
     pane = next((one["paneID"] for one in node.get("surfaces", []) if one["kind"] == "left"), "")
     agent = store.agent_in(pane)
-    return agent.account if agent else ""
+    return agent.account if agent else "", node.get("cwd") or ""
 
 
-def place(store: Store, accounts: config.Config, body: dict[str, Any]) -> tuple[str, str]:
+def draft_place(store: Store, accounts: config.Config, body: dict[str, Any]) -> tuple[str, str]:
     """The project and the account of a draft, so that private work stays private there."""
     if body.get("task") or body.get("session"):
-        return "", account_of(store, body)
+        account, folder = answered(store, body)
+        space = (
+            store.task(int(body["task"]))["space"]
+            if body.get("task")
+            else folder and accounts.owner(folder, [])
+        )
+        return "", next((one for one in (space, account) if one and accounts.private(one)), account)
     project = store.draft(int(body["draft"]))["project"] if body.get("draft") else ""
     return project, min(reserved(store, accounts, body), default="")
 
 
 def heard(store: Store, name: str, cancel: bool = False) -> dict[str, Any]:
-    """The recording is a draft first, and the page takes it from there: the page can be gone at any time."""
     where = microphone.stop(name)
     try:
         if cancel:
             files.drop([name])
             return {}
-        draft = store.add_draft("", *where, files=[name])
-        got = receive(name)
-        if got.get("text"):
-            store.edit_draft(draft, got["text"], [name], [name])
-        return {**got, "draft": draft}
+        return recorded(store, name, where)
     finally:
         microphone.unsaved.discard(name)
+
+
+def recorded(store: Store, name: str, where: tuple[str, str]) -> dict[str, Any]:
+    """The recording is a draft first, and the page takes it from there: the page can be gone at any time."""
+    draft = store.add_draft("", *where, files=[name])
+    got = receive(name)
+    if got.get("text"):
+        store.hear_draft(draft, got["text"])
+    return {**got, "draft": draft}
 
 
 def corrected(store: Store, body: dict[str, Any]) -> dict[str, Any]:
     """The words of the user go to Claude on the account that also gets the text itself, and to no other one."""
     accounts, text = config.load(), str(body["text"])
     if body.get("task") or body.get("session"):
-        account = account_of(store, body)
+        account = answered(store, body)[0]
     else:
         account = str(body["account"])
         if reserved(store, accounts, body) - {account}:

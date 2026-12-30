@@ -68,6 +68,15 @@ def folder() -> Path:
     return log.home() / "voice"
 
 
+def home(root: Path) -> Path:
+    """Homebrew deletes the folder of a version on update; its opt link always leads to the current one."""
+    parts = root.parts
+    if "Cellar" not in parts:
+        return root
+    at = parts.index("Cellar")
+    return Path(*parts[:at], "opt", parts[at + 1], *parts[at + 3 :])
+
+
 def installed() -> bool:
     return all((folder() / Path(part).name.replace(".gz", "")).is_file() for part in PARTS)
 
@@ -109,9 +118,8 @@ def text(sound: Path) -> str:
     if not command:
         ready()
         terms = settings.get("terms", TERMS)
-        command = shlex.join(
-            ["node", str(Path(__file__).with_name("voice.mjs")), str(folder()), "\n".join(terms)]
-        )
+        script = home(Path(__file__).resolve().parents[1]) / "agent_hub/voice.mjs"
+        command = shlex.join(["node", str(script), str(folder()), "\n".join(terms)])
     try:
         done = subprocess.run(
             [*SHELL, f'{command} "$1"', "voice", str(sound)],

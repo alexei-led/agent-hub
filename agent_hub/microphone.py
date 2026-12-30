@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -12,6 +13,7 @@ from typing import Callable
 from agent_hub import files, log
 from agent_hub.store import HubError
 
+Left = Callable[[str, tuple[str, str]], None]
 MOST = 300  # seconds
 ALONE = 60  # seconds without a page that asks. A hidden page asks rarely.
 # It prints the level in dB ten times each second, and ends when the stop file is there or the hub is gone.
@@ -52,8 +54,8 @@ class Microphone:
         self.level, self.asked = -60, 0.0
         self.unsaved: set[str] = set()  # not yet a draft with its text: an update of the hub waits
 
-    def start(self, place: tuple[str, str], left: Callable[[str], object]) -> str:
-        """The name of the recording. place is for its draft. left gets the name if the page is gone."""
+    def start(self, place: tuple[str, str], left: Left) -> str:
+        """The name of the recording. place is for its draft. left makes the draft if the page is gone."""
         with self.lock:
             if self.process:
                 raise HubError("the microphone records already")
@@ -86,15 +88,20 @@ class Microphone:
             if self.process is process and line.strip().lstrip("-").isdigit():
                 self.level = int(line)
 
-    def _watch(self, process: subprocess.Popen[str], name: str, left: Callable[[str], object]) -> None:
+    def _watch(self, process: subprocess.Popen[str], name: str, left: Left) -> None:
         while self.process is process:
             time.sleep(1)
             if self.process is process and time.time() - self.asked > ALONE:
                 try:
-                    left(name)
-                except HubError as error:
+                    place = self.stop(name)  # before all that can fail
+                except HubError:
+                    return  # a page took it at this moment
+                try:
+                    left(name, place)
+                except (HubError, OSError, sqlite3.Error) as error:
                     log.failed("microphone.error", error)
-                return
+                finally:
+                    self.unsaved.discard(name)
 
     def listen(self, name: str) -> dict[str, int | bool]:
         """For the page. on is false when the longest time is over: then the page asks for the text."""

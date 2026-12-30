@@ -815,7 +815,7 @@ function writeIn(into, text) {
   if (into === "new") {
     if (!report) saved("new", text);
     markDraft();
-    fill();
+    if (!picker) fill(); // the user writes in the search field of a list
   } else {
     drafts[into] = text;
     saved("drafts", JSON.stringify(drafts));
@@ -864,7 +864,8 @@ function voiceParts(mine, into) {
 function voiceBar(node, into, x) {
   const mine = speech?.into === into ? speech : null,
     on = mine?.phase === "record";
-  node.hidden = !canSpeak();
+  // A report of a fault has no draft in the hub that could keep the recording.
+  node.hidden = !canSpeak() || (into === "new" && !!report && !report.hub);
   node.classList.toggle("active", !!mine);
   node.replaceChildren(
     el(
@@ -896,12 +897,13 @@ function wave(node = document.querySelector(".mic.on")?.parentNode) {
     bar.style.height = `${Math.min(100, Math.max(8, (speech.levels[i] + 55) * 2))}%`; // from -55 dB
   });
 }
-function speakNew() {
-  compose();
-  speak("new");
+async function speakNew() {
+  if (speech && speaks(speech.into)) return;
+  await compose(); // the draft of the recording needs the repository in the window
+  if ($("new").open) speak("new");
 }
 async function speak(into, x) {
-  if (speech && speaks(speech.into)) return;
+  if ((speech && speaks(speech.into)) || (into === "new" && locked())) return;
   const mine = { into, x, report, phase: "wait", levels: Array(40).fill(-60) };
   speech = mine;
   if (x) decide(x); // autopilot must not answer while the user speaks
@@ -913,6 +915,7 @@ async function speak(into, x) {
   drawVoice();
   while (speech === mine && mine.phase === "record") {
     if (!shows(mine)) return finishSpeech();
+    if (document.hidden && x) load(); // for draw(): a question can come
     try {
       const { on, level } = await (await fetch(`/api/level?file=${mine.file}`)).json();
       if (!on) return finishSpeech(); // the longest time is over
@@ -932,25 +935,34 @@ async function finishSpeech(cancel = false) {
   const { into, x, file } = mine,
     got = await post("heard", { file, cancel }),
     here = shows(mine),
-    // An answer and a report of a fault take only the text.
-    attaches = into === "new" && (!report || !!report.hub),
-    taken = got && !cancel && here && (got.text || attaches);
+    taken = got && !cancel && here && (got.text || into === "new");
   speech = null;
   if (taken) {
-    if (attaches) setFiles([...attached, file]);
-    post("draft", { draft: got.draft, delete: true, keep: attaches });
+    if (into === "new") setFiles([...attached, file]);
     if (got.fault) note(got.fault);
   } else if (got && !cancel) {
     note(got.fault ? `${got.fault}. The voice note is in Drafts.` : "What you said is in Drafts.");
   }
-  if (taken && got.text) await correct(mine, got.text);
-  if (into === "new") fill();
+  const corrected = taken && got.text && correct(mine, got.text); // the text as spoken is in the field now
+  if (taken) took(mine, got.draft);
+  if (here && !x && !picker) $("text").focus();
+  await corrected;
+  if (into === "new" && !picker) fill();
   drawVoice();
-  if (here && !x) $("text").focus();
 }
-// The user can close the window or go to a different task at any time.
+// The hub has its own draft of the recording until the text is safe: here, or in the draft in the window.
+async function took({ into }, draft) {
+  const found = into === "new" && report;
+  if (found) {
+    const now = { text: $("text").value, files: attached };
+    if (!(await post("draft", { draft: found.hub, ...now, seen: found.files }))) return;
+    Object.assign(found, now);
+  }
+  post("draft", { draft, delete: true, keep: into === "new" });
+}
+// The user can close the window, open it above an answer, or go to a different task at any time.
 const shows = (mine) =>
-  mine.into === "new" ? $("new").open && report === mine.report : !!fieldOf(mine.into);
+  mine.into === "new" ? $("new").open && report === mine.report : !$("new").open && !!fieldOf(mine.into);
 // First the text as spoken, and some seconds later the corrected one, if the user did not change it.
 async function correct(mine, said) {
   const { into, x } = mine,
@@ -1751,7 +1763,7 @@ function drawTask() {
 function draw(force) {
   if ($("new").open) drawAdvice();
   // A question can come while the user speaks. Autopilot must not answer it.
-  const heard = speech?.x?.id && state.now.find((x) => x.id === speech.x.id);
+  const heard = speech?.x?.id && speech.phase !== "done" && state.now.find((x) => x.id === speech.x.id);
   if (heard) decide(heard);
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
@@ -1917,6 +1929,7 @@ const reply = (x, { text = "", answers, undo, typed }) =>
     if (typed || answers) {
       for (const name of Object.keys(drafts)) if (name.startsWith(`${to}/`)) delete drafts[name];
       saved("drafts", JSON.stringify(drafts));
+      if (speech?.into.startsWith(`${to}/`)) changed(speech.into);
     }
     delete picks[asked];
     const back = async () => {
@@ -1950,6 +1963,7 @@ const DID = new Map([
 function decide(x) {
   if (!x.pick) return;
   x.pick = null;
+  if (key(x) !== chosen) return post("autopilot", { task: x.id, on: false });
   document
     .querySelector(".pilotbox")
     ?.replaceWith(el("p", { class: "after" }, "Autopilot is off for this task. You decide."));
@@ -2455,8 +2469,7 @@ document.addEventListener("drop", (e) => {
   if (!all.length) return;
   e.preventDefault();
   if (report && !report.hub) return;
-  compose();
-  for (const file of all) attach(upload(file));
+  compose().then(() => $("new").open && all.forEach((file) => void attach(upload(file))));
 });
 
 // The router says where the text belongs. The user confirms it, and without a router selects the place.

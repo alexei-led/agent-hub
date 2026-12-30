@@ -150,7 +150,7 @@ The microphone is in the window for a new task and next to each field for an ans
 2. Push it again. After about one second, you see the text as you spoke it.
 3. Some seconds later, Claude removes "um" and repetitions and corrects names and terms. It keeps each language and does not translate. The corrected words have a mark. "As spoken" shows the first text again.
 
-Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the window or go to a different task while you speak, the recording stops and goes to "Drafts" with its text.
+Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the window, open one, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text.
 
 **What goes where.** The sound stays on this Mac. The text goes to Claude (the model Haiku) on the account of the agent that you see in the window, or of the task that you answer. A text for a private repository goes only to its own account. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
 
@@ -306,7 +306,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write, speak or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR

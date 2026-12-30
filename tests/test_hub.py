@@ -34,7 +34,7 @@ from agent_hub import (
 from agent_hub.config import Config
 from agent_hub.install import COMMAND, install
 from agent_hub.microphone import microphone
-from agent_hub.server import Hub, View, server, session_name
+from agent_hub.server import Hub, View, draft_place, server, session_name
 from agent_hub.store import Agent, HubError, Store, database
 
 HUB = Path(__file__).resolve().parents[1] / "bin/agent-hub"
@@ -1175,9 +1175,14 @@ def test_the_microphone_records_once_and_only_for_its_page_on_this_mac(hub, reco
 
 def test_a_recording_is_a_draft_of_its_account_before_it_is_text(hub, recorder, store, accounts, monkeypatch):
     seen = []
-    monkeypatch.setattr(
-        voice, "text", lambda _: seen.append((dict(store.drafts()[0]), set(recorder.unsaved))) or "x"
-    )
+
+    def text(_):
+        draft = store.drafts()[0]
+        seen.append((dict(draft), set(recorder.unsaved)))
+        store.edit_draft(draft["id"], "typed", [mine["file"]], [mine["file"]])  # on a different page
+        return "x"
+
+    monkeypatch.setattr(voice, "text", text)
     monkeypatch.setattr("agent_hub.microphone.ALONE", 0)  # the page is gone
     number = store.add_draft("Fix it", space="work")
     mine = json.loads(hub("POST", "/api/listen", {"draft": number})[1])
@@ -1186,7 +1191,14 @@ def test_a_recording_is_a_draft_of_its_account_before_it_is_text(hub, recorder, 
         time.sleep(0.05)
     draft, unsaved = seen[0]
     assert (json.loads(draft["files"]), draft["space"], unsaved) == ([mine["file"]], "work", {mine["file"]})
-    assert store.drafts()[0]["text"] == "x" and not recorder.process
+    assert store.drafts()[0]["text"] == "typed\nx" and not recorder.process
+
+
+def test_the_draft_of_an_answer_stays_in_the_private_account(hub, store, accounts):
+    store.register(LEAD)
+    number = store.start(LEAD, "Fix sign-in", "/work/app", [], space="work")
+    assert store.task(number)["account"] != "work"
+    assert draft_place(store, config.load(), {"task": number}) == ("", "work")
 
 
 def test_a_recorder_that_does_not_get_the_stop_file_ends(hub, recorder, monkeypatch):
