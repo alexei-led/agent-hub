@@ -121,7 +121,7 @@ def claude(store: Store) -> int:
         text = store.stopped(agent.conversation, words, term.asks(words))
     if not text:
         text = wait_for_user(store, agent.conversation, sys.stderr.fileno())
-        if not text or entered(agent, text, store):
+        if not text or (store.from_user and entered(agent, text, store)):
             return 0
     print(text, file=sys.stderr, flush=True)
     return 2
@@ -168,8 +168,10 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
     elif action == "listen":
         fd = sys.stdout.fileno()
         text = wait_for_user(store, conversation, fd) if task_comes(store, conversation, fd) else None
-        if text:
+        if text and store.from_user:
             print(json.dumps({"from": "user", "text": text, **store.claimed}), flush=True)
+        elif text:
+            print(json.dumps({"from": "hub", "text": text}), flush=True)
     return 0
 
 

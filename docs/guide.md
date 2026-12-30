@@ -245,6 +245,16 @@ flowchart LR
 - Do not track the workers of a team. Their lead reports.
 - You can also answer the question of a session without a task on the page, and not track it.
 
+## Tasks that work together
+
+Agents can write to each other and wait for each other. You see this on the page of each task, in "History", for example "Task 22 to task 19".
+
+- An agent gets a message at its next report or at the end of its turn. If it waits for the sender, it wakes at once.
+- A message from an agent never counts as your answer. It approves nothing and does not close an open question.
+- After 10 messages between two tasks without a word from you, the hub refuses more. Then the agent must ask you.
+- Private work stays on its account: a personal agent and a work agent cannot write to each other.
+- If a task waits for a task with a closed session, the page tells you. Open that session again or drop the task.
+
 ## The end of a task
 
 ```mermaid
@@ -429,7 +439,9 @@ The agents use most commands. You use these:
 | `agent-hub voice FILE` | Prints the text of a sound. `--install` gets speech to text |
 | `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router, `--account` selects the account |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
-| `agent-hub peers` | Lists the open tasks |
+| `agent-hub peers` | Lists the open tasks and their branches |
+| `agent-hub tell 12 'text'` | Writes to the agent of task 12 |
+| `agent-hub wait --task 12` | Waits until task 12 ends or writes |
 | `agent-hub history 12` | Shows all messages of task 12 |
 | `agent-hub history --find TEXT` | Finds old tasks |
 | `agent-hub trace 12` | Shows where the way of an answer stops |

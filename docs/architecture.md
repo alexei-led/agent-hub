@@ -53,6 +53,21 @@ Claude Code tells the agent that a text from a hook is not from the user, thus n
 
 The hook also types an answer of autopilot. This text starts with "Autopilot", so the agent and the transcript show who decided. The reminder about a turn without a reason is not from you, and the hook never types it. In Pi, the extension sends the answer as a user message.
 
+## A task writes to a task
+
+```mermaid
+flowchart TD
+  tell[agent-hub tell] --> check{Same privacy? Both open? Fewer than 10 messages?}
+  check -->|no| refuse[The command says why]
+  check -->|yes| db[(letter)]
+  db --> how{What does the other agent do?}
+  how -->|works| report[Reads it in the output of its next command, or at the end of the turn]
+  how -->|waits for this task| wake[The hook starts its turn]
+  how -->|waits for something else| later[Reads it in its next turn]
+```
+
+The hook gives these texts with exit code 2 and never types them, because typed text counts as text of the user. Each line of another agent starts with `>`, so it cannot look like a line of the hub. The table `waits` holds which task waits for which. The hub refuses a circle.
+
 ## A session that already runs gets a task
 
 The page lists each agterm session with Claude Code or Pi in its main pane that has no task and no parent session. The page types your answer to such a session. "Track this session" types one request, in the same way as an answer. The agent then runs `agent-hub start`, because only the agent knows its work. The hub does not write the task itself.
@@ -186,6 +201,8 @@ erDiagram
   TASK ||--o{ CHANGE : "has, for the strip"
   TASK ||--o{ PLACE : "left work in"
   PANE ||--o| TASK : "shows, by conversation"
+  TASK ||--o{ LETTER : "sends and gets"
+  TASK ||--o| WAITS : "waits for a task"
   DRAFT {
     text text "until the user starts it"
     text author "an agent, or empty for the user"
@@ -216,6 +233,14 @@ erDiagram
     text kind
     json decisions "question, context, answers"
     real delivered "empty: not read"
+  }
+  LETTER {
+    int sender "the task that writes"
+    text text
+    real delivered "empty: not read"
+  }
+  WAITS {
+    int other "wakes the task when it ends or writes"
   }
   PLACE {
     text folder
