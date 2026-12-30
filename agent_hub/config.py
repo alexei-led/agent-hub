@@ -88,6 +88,12 @@ class Config:
             and (not agent.conversation or agent.conversation != task["conversation"])
         )
 
+    def recalls(self, earlier: sqlite3.Row, agent: Agent, space: str) -> bool:
+        """The titles of earlier tasks stay in the new task, so all its readers must be able to read those tasks."""
+        return not self.closed(earlier, agent) and (
+            earlier["space"] == space or not self.private(earlier["space"])
+        )
+
     def launcher(self, kind: str, account: str, router: str) -> str | None:
         """The command that starts this kind of agent on this account with this router profile."""
         base = f"{kind} {account}"

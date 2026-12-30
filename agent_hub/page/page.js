@@ -2417,6 +2417,7 @@ visualViewport.onresize = visualViewport.onscroll = () => {
 };
 const markDraft = () =>
   $("add").classList.toggle("draft", !!saved("new").trim() || (saved("files") || "[]") !== "[]");
+const unsaved = {}; // the text and the files of a draft that the hub did not take
 async function compose(found) {
   if ($("new").open) return;
   if (found) {
@@ -2424,6 +2425,8 @@ async function compose(found) {
     attached = found.files || [];
     over = found.hub ? {} : { also: [], team: false };
     $("text").value = found.text;
+    const lost = unsaved[found.hub];
+    if (lost) [$("text").value, attached] = [lost.text, lost.files];
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
   $("new").showModal();
@@ -2472,8 +2475,12 @@ $("new").onclose = () => {
     const { hub, text, files, begun } = report,
       now = $("text").value;
     // An empty field does not delete the draft: "Delete" in the list does.
-    if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`))
-      post("draft", { draft: hub, text: now, files: attached, seen: files });
+    if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
+      unsaved[hub] = { text: now, files: attached };
+      post("draft", { draft: hub, text: now, files: attached, seen: files }).then(
+        (taken) => taken && delete unsaved[hub],
+      );
+    }
     ({ over, attached } = report.kept);
     report = null;
     $("text").value = saved("new");

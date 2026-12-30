@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 
 from agent_hub import __version__, brief, config, doctor, files, hooks, log, phone, router, term, trace, voice
@@ -190,7 +191,8 @@ def taken(data: bytes) -> tuple[str, str]:
     try:
         return voice.text(files.find(name)), name
     except HubError as error:
-        print(f"{NAME}: {error}", file=sys.stderr)
+        with suppress(OSError):  # the iPhone can be gone, but its recording must get a draft
+            print(f"{NAME}: {error}", file=sys.stderr)
         return "", name
 
 
@@ -219,9 +221,11 @@ def new(store: Store, text: str, paths: list[str]) -> int:
         names.append(name)
     accounts, folder = config.load(), config.checkout(os.getcwd())
     known = store.agent_in(os.environ.get("AGTERM_PANE_ID", ""))
-    author = "claude" if os.environ.get("CLAUDE_CODE_SESSION_ID") else known.kind if known else ""
+    author, account = (known.kind, known.account) if known else ("", "")
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):  # also in a terminal without the hooks
+        author, account = "claude", accounts.account("claude", os.environ)
     project = folder if Path(folder) in accounts.folders_with_code() else ""
-    spaces = [accounts.owner(folder, []), known.account if known else ""]
+    spaces = [accounts.owner(folder, []), account]
     space = next(filter(accounts.private, spaces), next(filter(None, spaces), ""))
     number = store.add_draft("\n\n".join(filter(None, texts)), project, space, author, names)
     print(f"draft {number} is on the page")
@@ -421,7 +425,7 @@ def run(args: argparse.Namespace) -> int:
         space = accounts.owner(project, args.ref) or agent.account
         number = store.start(agent, args.title, project, args.ref, space, config.checkout(project), args.goal)
         print(f"task {number} is open")
-        print(store.recall(number, lambda row: not accounts.closed(row, agent)))
+        print(store.recall(number, lambda row: accounts.recalls(row, agent, space)))
     elif args.command == "resume":
         store.resume(agent, one(args.task, store)["id"])
         print(show(store.task(args.task), store, True))

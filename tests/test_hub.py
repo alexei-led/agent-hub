@@ -122,6 +122,24 @@ def test_an_answer_counts_only_for_the_open_question_the_user_saw(store, task, m
     assert bool([m for m in store.messages(task) if m["author"] == "user"]) is accepted
 
 
+def test_an_older_message_does_not_close_a_newer_question(store, task):
+    store.answer(task, None, "Also the CSV")
+    question = ask(store, task)
+    store.prompted("conv-1", "hub")
+    assert store.task(task)["question"] == question
+    store.prompted("conv-1")
+    assert not store.task(task)["question"]
+
+
+def test_a_task_shows_no_titles_that_its_readers_must_not_read(store, accounts):
+    secret = store.start(WORKER, "Invoice export retry", "/work/app", [], "work")
+    other = replace(WORKER, conversation="conv-6", pane="P6")
+    mine = store.start(other, "Invoice export retry again", "/me/app", [], "personal")
+    for space, shown in (("personal", False), ("work", True)):
+        said = store.recall(mine, lambda row, space=space: config.load().recalls(row, WORKER, space))
+        assert (f"- {secret} " in said) is shown
+
+
 def test_an_answer_can_be_taken_back_until_the_agent_has_it(store, task):
     question = ask(store, task)
     store.answer(task, question, "Yes", hold=60)
