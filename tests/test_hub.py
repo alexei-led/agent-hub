@@ -1671,6 +1671,13 @@ def test_autopilot_does_not_overtake_the_user(hub, store, agterm):
     store.unqueue(number)
     assert store.steer() == []  # its time starts again
     store.db.execute("update task set autopilot=1")
+    number = json.loads(hub("POST", "/api/send", {"parts": [part]})[1])["id"]
+    agterm["S1"]["foreground"] = ["zsh"]  # the agent ended, so the answer cannot go
+    store.hurry(number)
+    assert post_out(store, lambda: None) and store.task(task)["question"] == question
+    assert store.steer() == []  # the user said no
+    store.autopilot(task, True)
+    store.db.execute("update task set autopilot=1")
     assert len(store.steer()) == 1
 
 
@@ -1837,7 +1844,7 @@ def test_a_text_joins_a_task_one_time(hub, store, task, agterm):
     assert len(store.messages(task)) == before and "Also the CSV" in store.messages(task)[-1]["text"]
 
 
-def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
+def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, accounts, agterm):
     agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
     old, new, extra = (files.keep(PNG) for _ in range(3))
     draft = store.add_draft("Fix", files=[old])
@@ -1862,6 +1869,9 @@ def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, agterm):
     assert json.loads(store.draft(draft)["files"]) == [extra]
     store.drop_draft(draft)
     assert store.add_draft("Next") != draft  # an old page must not find a new draft under this number
+    code, reply = hub("POST", "/api/draft", {**order, "text": "Late words", "space": "work", "files": []})
+    assert code == 200 and json.loads(reply)["moved"]
+    assert ("Late words", "work") in [(row["text"], row["space"]) for row in store.drafts()]
 
 
 def test_a_shortcut_key_can_only_add(monkeypatch, tmp_path):

@@ -383,6 +383,11 @@ class Store:
         )
         return int(cursor.lastrowid or 0)
 
+    def has_draft(self, number: int) -> bool:
+        """One that goes out now is gone for a page that still shows it."""
+        row = self.db.execute("select 1 from draft where id=?", (number,)).fetchone()
+        return bool(row) and all(body["draft"] != number for body in self.going())
+
     def draft(self, number: int) -> sqlite3.Row:
         row = self.db.execute("select * from draft where id=?", (number,)).fetchone()
         if not row:
@@ -544,8 +549,11 @@ class Store:
 
     def queued(self, ticket: str, text: str) -> int:
         """The page sends a text again if the reply did not come. The same text must not go out twice."""
-        rows = ((row["id"], json.loads(row["body"])) for row in self.outbox() if ticket)
-        return next((n for n, body in rows if (body["ticket"], body["text"]) == (ticket, text)), 0)
+        row = self.db.execute(
+            "select id from outbox where json_extract(body,'$.ticket')=? and json_extract(body,'$.text')=?",
+            (ticket, text),
+        ).fetchone()
+        return row["id"] if row and ticket else 0
 
     def unqueue(self, number: int) -> dict[str, Any]:
         """The text is a draft before it leaves the outbox, because the page can miss the reply."""
@@ -565,6 +573,8 @@ class Store:
             text, names = body["text"], body["files"]
             if body["draft"]:
                 body["gone"] = self._change_draft(body["draft"], text, names, body["seen"])
+                if body["whose"]:
+                    self.db.execute("update draft set space=? where id=?", (body["whose"], body["draft"]))
             else:
                 body["saved"] = self._keep_draft(text, "", body["whose"], "", names)
             return body

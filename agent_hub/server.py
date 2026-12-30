@@ -854,6 +854,8 @@ def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] |
                 log.failed("server.error", error, call="send")
                 fault = "the hub had an error"
         if fault:
+            if part["do"] == "answer" and store.task(part["task"])["question"] == part["question"]:
+                store.autopilot(part["task"], False)  # the user decided: autopilot must not say the opposite
             kept = files.copies(body["files"])
             store.add_draft(
                 part["text"], str(part.get("project") or ""), place(store, accounts, order), files=kept
@@ -1003,8 +1005,15 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
                 files.drop(names)
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
-            gone = store.edit_draft(int(body["draft"]), str(body["text"]), names, seen, body.get("base"))
-            files.drop(gone)
+            number, text = int(body["draft"]), str(body["text"])
+            if "base" in body and not store.has_draft(number):  # a different page sent or deleted it
+                theirs = reserved(
+                    store, config.load(), {name: body.get(name) for name in ("project", "space")}
+                )
+                project = str(body.get("project") or "")
+                store.add_draft(text, project, min(theirs, default=""), files=files.copies(names))
+                return {"moved": True}
+            files.drop(store.edit_draft(number, text, names, seen, body.get("base")))
     elif name == "listen":
         voice.ready()  # not after the user spoke
 

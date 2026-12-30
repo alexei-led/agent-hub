@@ -2258,7 +2258,7 @@ function guess(p = pieces[nth]) {
     workspace,
     unknown,
     fault,
-    told: over.project !== undefined || names.length > 0, // not only the repository of the last task
+    told: over.project !== undefined || over.also?.length > 0 || names.length > 0, // not only the repository of the last task
     fresh: !setup.workspaces.includes(workspace),
   };
 }
@@ -2939,7 +2939,8 @@ function hold() {
   const text = allWords();
   if (!text.trim() && !attached.length) return release(report.hub); // the hub keeps the last text
   if (text === report.text && `${attached}` === `${report.files}`) return release(report.hub);
-  unsaved[report.hub] = { text, files: attached };
+  // With the text that this page opened: the hub can have a newer one from another page.
+  unsaved[report.hub] = { text, files: attached, base: report.text, seen: report.files };
   saved("unsaved", JSON.stringify(unsaved));
 }
 // The text outlives the page, also with its places.
@@ -3167,6 +3168,8 @@ async function sendAll() {
       }
       const g = guess(p);
       used.push(g);
+      // Undo or a refusal shows the same places, also if the last repository is a different one then.
+      Object.assign(p.over, { project: g.project, launch: g.launch });
       return {
         do: "begin",
         text: words,
@@ -3182,11 +3185,6 @@ async function sendAll() {
       };
     }),
     was = { text: allWords(), pieces, routing, byHand, files };
-  // After all parts: the next one must get what the page showed, not the choice of the last one.
-  for (const g of used) {
-    saved(`launch ${g.home || ""}`, g.launch);
-    if (!found) saved("project", g.project);
-  }
   leaves(files);
   const got = await post("send", {
     ticket: ticketFor(JSON.stringify([was.text, parts, files])),
@@ -3199,8 +3197,15 @@ async function sendAll() {
     base: found?.hub && found.text,
   });
   starting = false;
-  if (!got) return fill();
+  if (!got) {
+    keep();
+    return fill();
+  }
   saved("ticket", "");
+  for (const g of used) {
+    saved(`launch ${g.home || ""}`, g.launch);
+    if (!found) saved("project", g.project);
+  }
   outgoing[got.id] = was;
   handedOver(found, text, files);
   if ($("new").open && report === found) $("new").close();
@@ -3413,7 +3418,10 @@ function compose(found) {
     byHand = false;
     $("text").value = found.text;
     const lost = unsaved[found.hub];
-    if (lost) [$("text").value, attached] = [lost.text, lost.files];
+    if (lost) {
+      Object.assign(report, { text: lost.base, files: lost.seen });
+      [$("text").value, attached] = [lost.text, lost.files];
+    }
   }
   settings = false;
   nth = 0;
@@ -3472,18 +3480,19 @@ $("new").oncancel = (e) => {
 };
 $("new").onclose = () => {
   picker = words = "";
-  keep();
+  hold(); // each change is saved when it occurs, and another page can have a newer line
   findSimilar("");
   changed("new");
   if (report) {
-    const { hub, text, files, begun } = report,
+    const { hub, text, files, begun, project, space: owner } = report,
       now = allWords();
     // An empty field does not delete the draft: "Delete" in the list does.
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {
-      unsaved[hub] = { text: now, files: attached };
-      post("draft", { draft: hub, text: now, files: attached, seen: files, base: text }).then(
-        (taken) => taken && release(hub),
-      );
+      const words = { text: now, files: attached, seen: files, base: text };
+      post("draft", { draft: hub, ...words, project, space: owner }).then((taken) => {
+        if (taken) release(hub);
+        if (taken?.moved) note("Another page sent or deleted this draft. Your text is a new one.");
+      });
     }
     ({ pieces, routing, byHand, attached } = report.kept);
     report = null;
