@@ -964,6 +964,57 @@ def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts
     assert store.claim("conv-20", 31) == ""
 
 
+@pytest.mark.parametrize("first", ["agent", "task"])
+def test_only_an_agent_of_its_account_takes_a_new_task(hub, store, agterm, first):
+    lead = Agent("claude", "S8", "P8", "conv-8", "work")
+    strange = replace(lead, conversation="conv-9", account="personal", pane="P9")
+    agents = (strange, lead)
+    if first == "agent":  # the agent starts before the hub has the task
+        for agent in agents:
+            store.register(agent)
+    task = store.begin(Agent("claude", "S8", "", "", "work"), "Fix billing", "/w", "work", False)
+    if first == "task":
+        store.register(strange)
+        store.register(strange)  # it comes with each prompt
+        assert not store.task(task)["conversation"] and not store.listen("conv-9", 40)
+        assert [message["kind"] for message in store.messages(task)] == ["task", "refused"]
+        store.db.execute("update task set updated=0")
+        shown = json.loads(hub("GET", "/api/state")[1])["now"][0]
+        assert shown["needs"] == "terminal" and "claude personal" in shown["text"]
+        store.register(lead)
+    assert store.task(task)["conversation"] == "conv-8"
+    store.listen("conv-8", 40)
+    assert "Fix billing" in store.claim("conv-8", 40)
+
+
+def test_an_agent_waits_a_moment_for_the_task_of_its_new_session(store):
+    store.register(replace(LEAD, session="S30"))
+    read, write = os.pipe()
+    timer = threading.Timer(
+        0.2, lambda: Store(store.path).begin(replace(LEAD, session="S30"), "Fix it", "/w", "", False)
+    )
+    timer.start()
+    hooks.task_comes(store, LEAD.conversation, write)
+    assert store.current(LEAD.conversation)
+    os.close(read)
+    os.close(write)
+
+
+def test_a_session_without_its_task_does_not_stay_open(hub, store, agterm, accounts, monkeypatch, tmp_path):
+    task = store.start(
+        Agent("claude", "S7", "P7", "conv-7", "work"), "Fix billing", str(tmp_path), [], "work"
+    )
+    calls = []
+    monkeypatch.setattr(term, "ctl", lambda *args: calls.append(args[:2]) or "S20\n")
+
+    def full(*_):
+        raise HubError("the disk is full")
+
+    monkeypatch.setattr(Store, "continued", full)
+    assert hub("POST", "/api/continue", {"task": task})[0] == 409
+    assert calls == [("session", "new"), ("session", "close")]
+
+
 def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     hub, store, accounts, monkeypatch, tmp_path
 ):

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A task from the page goes only to an agent of the account that you selected. Before, the first agent in the new session took it, also on a different account. If `config.json` starts the wrong account, the page now says so.
+- A task from the page always reaches its agent. Before, an agent that started faster than the hub could stay without the task. If the hub cannot save the task, it closes the new session.
+
 ## 0.7.1 (2026-12-30)
 
 - On an iPhone, "Show terminal" says which session to open in the list of agterm. Before, nothing seemed to happen, because the button selects the session only on the Mac.
