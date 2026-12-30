@@ -4,7 +4,7 @@ Install agent-hub [as the README shows](../README.md#install).
 
 ## Page
 
-![The list of tasks and one task with three decisions](page-light.png)
+![One text goes to a task, to a new task and to a question. The list and the open task stay in sight](page-light.png)
 
 The left side is the list of tasks. The right side is one task, with all that you must know to decide:
 
@@ -36,14 +36,14 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 |---|---|
 | `1` to `9` | Select this answer |
 | `Enter` | Send the answers, then go to the next task that needs you |
-| `u` | Take the answer back, or a task that you dropped from the list |
+| `u` | Undo a text, an answer or a drop |
 | `r` `e` | Write to the agent, or ask for a simpler question |
 | `j` `k` | Go to the next or previous task |
 | `a` | Start or stop autopilot for this task |
 | `o` | Show the terminal |
 | `/` | Find a task |
-| `n` | Write a new task |
-| `m` | Speak a new task |
+| `n` | Write work, an answer or a question |
+| `m` | Speak it |
 | `d` | Show finished tasks |
 | `?` | Show all keys |
 
@@ -84,18 +84,41 @@ The iPhone shows an address with `127.0.0.1` and a number that is not 7431. This
 
 Do not give the hub a Tailscale address with `tailscale serve` or `tailscale funnel`. The hub has no password and can type in your terminals. It refuses such requests.
 
-## New task
+## Say or write anything
 
 ```mermaid
 flowchart LR
-  text[You write<br/>what to do]:::core --> where[The page fills repositories,<br/>agent and workspace]:::core
-  where --> session[agterm opens a session,<br/>and the workspace if it is new]:::ext --> agent[The agent gets your text<br/>and names the session]:::core
+  text[You speak or write<br/>all in one text]:::up --> router[The router finds the place<br/>of each phrase]:::ext --> check[You look at the places<br/>and correct them]:::up
+  check -->|Send| old[A task that exists,<br/>or its question]:::core
+  check -->|Send| new[A new task]:::core
+  router -->|a question about tasks| answer[Its answer]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-Push "New task" or the key `n` on each view. Write what must be done in plain text. The page reads the text and fills the fields below it. Push a field to change it, then continue to write. A field that you changed is bold. On a phone, the window stays above the keyboard.
+The line at the bottom of the page takes all: work, an answer to an agent, a question about your tasks. Push it, or the key `n` to write and `m` to speak. The list and the task stay in sight.
+
+1. Speak, or write and push "Next". You can say some things in one text.
+2. [The router](#the-router) shows each phrase with its place. The tasks that get something have a blue border in the list. Push a place to select a different one. You can also correct the words of a phrase, or say a correction.
+3. Push "Send", or `Cmd+Enter`. The button says to how many places the text goes. For 10 seconds, "Undo" or the key `u` brings all of it back.
+
+- **For all the others** is an order such as "do not touch dotfiles". The hub adds it to each of the other phrases.
+- **Not sent** is a phrase for which the router found no place. Push it to select one.
+- **Where does it go?** The router is not sure. Push one of its two places, or select a different one.
+- **An answer** goes to the open question of a task. If the agent marked the question because it cannot be undone, the hub does not send the answer with other texts: "Open the task and answer" puts your words there.
+- **A question to the router** gets its answer above your text. "Done" clears both. Or change the text and push "Next".
+- **The question of this task changed** shows when an agent asks something new while you look. The hub sends nothing there until you push "Send it there anyway".
+- **Later**, or `Esc`, closes the text and keeps it, also while the router reads. The line then shows it with an orange dot.
+
+If a text cannot go to its place, the page says why and the text is in "Drafts". The page can close after "Send".
+
+Without the router, the text is one piece, and you select its place. The page shows a maximum of three open or finished tasks with similar words. "Send it there" selects one.
+
+### A new task
+
+The page reads the text and fills the settings of a new task. "Change" shows them. A setting that you changed is bold.
 
 | Field | How the page fills it |
 |---|---|
@@ -106,17 +129,15 @@ Push "New task" or the key `n` on each view. Write what must be done in plain te
 | Workers | Only for a team: the agent of the workers. If you select none, the lead decides. For a private repository, only agents of its account |
 | agterm workspace | The workspace of the repository, also for a team. agterm creates a workspace that does not exist |
 
-When you stop to write, the window shows a maximum of three tasks with similar words, open or finished: below "Start", or above it on a phone. Push one to open it. Your text stays as a draft.
-
 The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
 
-`agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. "Drafts" in the list shows them, and also which agent wrote one. Push a draft to read and correct it in the window. Nothing starts until you push "Start".
+`agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. "Drafts" in the list shows them, and also which agent wrote one. Push a draft to read and correct it. Nothing starts until you push "Start".
 
 ### Images and voice notes
 
 ```mermaid
 flowchart LR
-  image[Image]:::ext --> hub[Window for<br/>a new task]:::core
+  image[Image]:::ext --> hub[Your text]:::core
   sound[Voice note]:::ext --> words[Speech to text<br/>on this Mac]:::core --> hub
   hub -->|you correct the text<br/>and push Start| agent[The agent gets the text<br/>and opens the images]:::core
 
@@ -124,7 +145,7 @@ flowchart LR
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
 ```
 
-To add an image or a sound to a new task, do one of these:
+To add an image or a sound to your text, do one of these:
 
 - Drag the file to the page. This operates on the Mac.
 - Push "Paste from the Mac", or `Cmd+V`. The hub reads one image from the clipboard of the Mac, and only at that moment.
@@ -146,15 +167,16 @@ flowchart LR
   classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-The microphone is in the window for a new task and next to each field for an answer. The key `m` opens the window and starts to record. First, [install speech to text](#voice-notes).
+The microphone is at the bottom of the page and next to each field for an answer. The key `m` starts to record a text for all. First, [install speech to text](#voice-notes).
 
 1. Push the microphone and speak, for a maximum of 5 minutes. The first time, macOS asks if agterm can use the microphone. "Cancel" deletes the recording.
 2. Push it again. After about one second, you see the text as you spoke it.
 3. Some seconds later, Claude removes "um" and repetitions and corrects names and terms. It keeps each language and does not translate. The corrected words have a mark. "As spoken" shows the first text again.
+4. A text from the bottom of the page then goes to the router without a push, if you are on its account.
 
-Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the window, open one, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text. If you close the page itself, the microphone stays on for about one minute, thus push "Cancel" or stop first.
+Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the text, open one, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text. If you close the page itself, the microphone stays on for about one minute, thus push "Cancel" or stop first.
 
-**What goes where.** The sound stays on this Mac. The text goes to Claude (the model Haiku) on the account of the agent that you see in the window, or of the task that you answer. The text of a new task for a private repository goes only to its own account. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
+**What goes where.** The sound stays on this Mac. The text goes to Claude (the model Haiku) on the account of the agent that a new task would start, or of the task that you answer. The text of a new task for a private repository goes only to its own account. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
 
 The microphone is the one of the Mac on which the hub runs. A page on an iPhone or a second Mac does not show the button. For an iPhone, use [a shortcut](#voice-notes-and-images-from-an-iphone).
 
@@ -209,16 +231,6 @@ First, [let the iPhone reach the Mac](#the-page-on-an-iphone). Then make a short
 6. Put the shortcut on the Home Screen or on the Action button.
 
 `agent-hub phone --key` adds one line to `~/.ssh/authorized_keys`. The key can then do only one thing on this Mac: put a draft on the page. It cannot open a terminal, start a task or read one. All shortcuts of the iPhone use the same key. To stop it, delete the line `agent-hub-iphone`.
-
-### A text for a task that exists
-
-A new text is frequently a part of a task that runs or is done. Push "Add" next to a similar task to send your text there, with its images. If the session of the task is closed, the hub starts it again. A task that asks you something first needs your answer.
-
-[The router](#the-router) can find the task for you.
-
-### Start the task
-
-The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft. In an open list, `Esc` closes only the list.
 
 ### A team
 
@@ -351,23 +363,22 @@ The hub cannot make sure that an agent marks each such question. Permission prom
 
 ## The router
 
-The router is an agent that reads your text and finds the task to which it belongs. It is not necessary: without it, you select the place.
+The router is an agent that reads your text and finds the tasks to which its parts belong. It is not necessary: without it, you select the place.
 
 ```mermaid
 flowchart LR
-  you[You push<br/>Ask the router]:::up --> router[Router session<br/>in agterm]:::ext
-  router -->|a part of a task| add[Add to this task]:::up
-  router -->|new work| start[Start]:::up
-  router -->|not clear| ask[One question]:::up
-  add --> agent[The agent gets<br/>your own words]:::core
-  start --> agent
+  you[You speak or write<br/>all in one text]:::up --> router[Router session<br/>in agterm]:::ext
+  router --> parts[Each phrase with its place]:::up
+  router --> answer[An answer to<br/>your question]:::up
+  parts -->|Send| old[Tasks that exist]:::core
+  parts -->|Send| new[New tasks]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
   classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-The router only proposes. Nothing goes to an agent until you push a button, and the agent gets your text, not the words of the router.
+The router only proposes. Nothing goes to an agent until you push a button, and each agent gets your words, not the words of the router. The hub refuses a part that is not an exact quote from your text.
 
 1. Add the command of the router to `config.json`, for each account that needs one. A fast setting is sufficient:
 
@@ -382,12 +393,12 @@ The router only proposes. Nothing goes to an agent until you push a button, and 
    }
    ```
 
-2. Push "Start the router" in the window for a new task, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
-3. Write a text and push "Ask the router".
+2. Push "Start the router" on the page, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
+3. Speak or write at the bottom of the page.
 
 The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
 
-- **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. Correct the router with words, and it writes down what it learned. The key `folder` in `config.json` selects a different folder.
+- **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. If you send a phrase to a different place, the router gets this with your next text and writes down what it learned. You can also correct it with words. `agent-hub doctor` shows how often it was right. The key `folder` in `config.json` selects a different folder.
 - **Its agent** can be Claude Code or Pi. To use a session that already runs, tell its agent to run `agent-hub router here`. The agent must be on the same account. It then reads the rules and the memory in this folder.
 - **Its session** is known by a mark, the context `agent-hub router: ACCOUNT`, which agterm keeps. The name and the position of the session are not important.
 - **A private account** needs its own router. The router and the tasks of a different account do not get a text for a repository of the private account, and no draft that an agent of the private account wrote.
@@ -399,7 +410,7 @@ The hub keeps a log of what it did. From this log, an agent can find a fault of 
 ```mermaid
 flowchart LR
   push[Something is wrong<br/>on a task]:::up --> say[You write what<br/>you expected]:::up
-  say --> window[New task window with<br/>trace and doctor]:::core
+  say --> window[Text with<br/>trace and doctor]:::core
   window -->|Start| agent[An agent in the<br/>agent-hub repository]:::ext
   agent --> test[A test that shows<br/>the fault, then the fix]:::ext
 
@@ -408,7 +419,7 @@ flowchart LR
   classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
 ```
 
-Open the task where you saw the fault, push "Something is wrong" and write one sentence. The window has your sentence and the data of the hub. Read the text before you push "Start". The page selects the repository `agent-hub` if it is in your project folders.
+Open the task where you saw the fault, push "Something is wrong" and write one sentence. The text has your sentence and the data of the hub. Read the text before you push "Start". The page selects the repository `agent-hub` if it is in your project folders.
 
 `agent-hub trace 12` shows the way of each question and message of task 12, and the step where it stops:
 
@@ -440,6 +451,7 @@ The agents use most commands. You use these:
 | `agent-hub router` | Starts [the router](#the-router) or shows it. `here` makes this session the router, `--account` selects the account |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks and their branches |
+| `agent-hub news` | Says what finished and what waits since your last answer. `--hours 8` for a longer time |
 | `agent-hub tell 12 'text'` | Writes to the agent of task 12 |
 | `agent-hub wait --task 12` | Waits until task 12 ends or writes |
 | `agent-hub history 12` | Shows all messages of task 12 |

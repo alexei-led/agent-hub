@@ -182,18 +182,26 @@ sequenceDiagram
   participant Server
   participant Router as Router session
   participant DB as hub.db
-  Page->>Server: Find the place for this text
-  Server->>DB: Input 41, for this session
+  Page->>Server: Find the places for this text
+  Server->>DB: Input 41, with the text, for this session
   Server->>Router: Types: [agent-hub] Input 41 …
-  Router->>DB: agent-hub route 41 --task 12
-  DB-->>Page: Proposal
-  Note over Page: You push "Add to this task"
-  Page->>Server: The text, for task 12
+  Router->>DB: agent-hub route 41 - (parts on stdin)
+  Note over DB: Each part must be an exact quote
+  DB-->>Page: Parts, what is left out, an answer
+  Note over Page: You correct the places and push "Send"
+  Page->>Server: The parts
+  Server->>DB: outbox: due in 10 seconds
+  Note over Page: "Undo" gives the text back
+  Server->>Server: Starts tasks, adds texts, answers
 ```
 
-The hub finds the router by the context of its agterm session, because agterm keeps it after a restart and a name can change. An answer counts one time, and only from the session that got the input. It changes nothing but the proposal on the page. If you selected the place before, it has no effect.
+The hub finds the router by the context of its agterm session, because agterm keeps it after a restart and a name can change. An answer counts one time, and only from the session that got the input. It changes nothing but the proposal on the page.
 
 If the router works, has a draft or is closed, the server types nothing and says so.
+
+The page can close after "Send": a thread of the server empties the outbox. It writes down each part before it sends it. A part that cannot go to its place becomes a draft. After a stop in the middle of a part, that part also becomes a draft, because the hub cannot know if the agent got it.
+
+An answer to a question with `--only-user` does not go through the outbox. You must open the question.
 
 ## Data
 
@@ -210,10 +218,19 @@ erDiagram
     text author "an agent, or empty for the user"
     json files "names in the folder files"
   }
-  ROUTE {
+  INPUT {
     text session "of the router"
-    int task "its proposal, or empty"
+    json parts "quotes and places"
+    text reply "for the user"
     real answered
+  }
+  VERDICT {
+    text said "the place that the router found"
+    text chosen "the place that the user selected"
+  }
+  OUTBOX {
+    real due
+    json body "the parts, and which of them went out"
   }
   TASK {
     int id

@@ -465,7 +465,10 @@ class Doctor:
 
     def numbers(self, store: Store) -> list[str]:
         asked = self.asked(store)
-        lines = []
+        lines = [
+            f"router       {row['good']} of {row['total']} places were right ({row['account']})"
+            for row in store.score(self.now - WEEK)
+        ]
         if asked:
             by: Counter[str] = Counter()
             for question in asked:

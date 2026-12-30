@@ -18,7 +18,7 @@ from typing import Any
 from agent_hub import brief, log
 
 AUTOPILOT = 10  # seconds the user has to take the question over
-SHOWN, ROUTED = 600, 86400  # seconds: how long the page gets an answer of the router, and the hub keeps it
+SHOWN, KEPT = 600, 86400  # seconds: how long the page gets an answer of the router, and the hub keeps it
 # Why autopilot must leave a question to the user. An agent has to name one, or autopilot would never decide.
 ONLY_USER = {
     "deletion": "data is lost for good. A merged branch or a clean worktree is not",
@@ -73,9 +73,15 @@ create table if not exists place(
 create table if not exists draft(
   id integer primary key autoincrement, at real not null, text text not null, project text not null, space text not null,
   author text not null, files text not null default '[]');
-create table if not exists route(
+create table if not exists input(
   id integer primary key autoincrement, at real not null, account text not null, session text not null,
-  task integer, project text not null default '', question text not null default '', answered real);
+  text text not null, parts text not null default '[]', rest text not null default '[]',
+  reply text not null default '', answered real);
+create table if not exists verdict(
+  id integer primary key autoincrement, at real not null, account text not null, text text not null,
+  said text not null, chosen text not null, told integer not null default 0);
+create table if not exists outbox(
+  id integer primary key autoincrement, due real not null, body text not null, ended integer not null default 0);
 create table if not exists letter(
   id integer primary key autoincrement, at real not null, sender integer not null references task(id),
   task integer not null references task(id), text text not null, delivered real);
@@ -385,6 +391,7 @@ class Store:
         if not text.strip() and not files:
             raise HubError("the draft is empty")
         with self.write():
+            self.free_draft(number)
             old = json.loads(self.draft(number)["files"])
             kept = [name for name in files if name in old or name not in seen]
             kept += [name for name in old if name not in seen and name not in files]
@@ -404,6 +411,7 @@ class Store:
     def drop_draft(self, number: int) -> list[str]:
         """Returns its files: a task can still use them."""
         with self.write():
+            self.free_draft(number)
             row = self.draft(number)
             self.db.execute("delete from draft where id=?", (number,))
             return json.loads(row["files"])
@@ -424,37 +432,147 @@ class Store:
 
     # The router
 
-    def ask_router(self, account: str, session: str) -> int:
+    def ask_router(self, account: str, session: str, text: str) -> int:
         with self.write():
-            self.db.execute("delete from route where at<?", (time.time() - ROUTED,))
+            self.db.execute("delete from input where at<?", (time.time() - KEPT,))
             cursor = self.db.execute(
-                "insert into route(at,account,session) values(?,?,?)", (time.time(), account, session)
+                "insert into input(at,account,session,text) values(?,?,?,?)",
+                (time.time(), account, session, text),
             )
             return int(cursor.lastrowid or 0)
 
-    def forget_route(self, number: int) -> None:
+    def forget_input(self, number: int) -> None:
         with self.write():
-            self.db.execute("delete from route where id=?", (number,))
+            self.db.execute("delete from input where id=?", (number,))
 
-    def routed(self, number: int, session: str, task: int | None, project: str, question: str) -> str:
-        """The answer of the router. Only the session that got the input can give it, one time. Returns the account."""
+    def input(self, number: int, session: str) -> sqlite3.Row:
+        """Only the session that got the input can answer it, one time."""
+        row = self.db.execute(
+            "select * from input where id=? and session=? and answered is null", (number, session)
+        ).fetchone()
+        if not row:
+            raise HubError(f"input {number} is not open for this session")
+        return row
+
+    def routed(self, number: int, session: str, parts: list[Any], rest: list[str], reply: str) -> None:
         with self.write():
-            found = self.db.execute(
-                "update route set task=?, project=?, question=?, answered=?"
-                " where id=? and session=? and answered is null",
-                (task, project, question.strip(), time.time(), number, session),
+            self.input(number, session)
+            self.db.execute(
+                "update input set parts=?, rest=?, reply=?, answered=? where id=?",
+                (json.dumps(parts), json.dumps(rest), reply.strip(), time.time(), number),
             )
-            if not found.rowcount:
-                raise HubError(f"input {number} is not open for this session")
-            self._note("route.answered", why="task" if task else "ask" if question else "new")
-            return self.db.execute("select account from route where id=?", (number,)).fetchone()["account"]
+            self._note("route.answered", count=len(parts), why="reply" if reply else "parts")
 
-    def routes(self) -> list[sqlite3.Row]:
+    def inputs(self) -> list[sqlite3.Row]:
         """The answers that the page can still show."""
         return self.db.execute(
-            "select r.id, r.task, r.project, r.question, t.title, t.state from route r"
-            " left join task t on t.id=r.task where r.answered>?",
-            (time.time() - SHOWN,),
+            "select id, parts, rest, reply from input where answered>?", (time.time() - SHOWN,)
+        ).fetchall()
+
+    def judge(self, account: str, text: str, said: str, chosen: str) -> None:
+        """Where the router put a text, and where the user sent it."""
+        with self.write():
+            self.db.execute(
+                "insert into verdict(at,account,text,said,chosen) values(?,?,?,?,?)",
+                (time.time(), account, text, said, chosen),
+            )
+
+    def lessons(self, account: str) -> list[sqlite3.Row]:
+        """The mistakes that the router does not know yet."""
+        return self.db.execute(
+            "select * from verdict where account=? and said!=chosen and not told order by id", (account,)
+        ).fetchall()
+
+    def taught(self, lessons: Sequence[sqlite3.Row]) -> None:
+        with self.write():
+            self.db.executemany("update verdict set told=1 where id=?", [(row["id"],) for row in lessons])
+
+    def score(self, since: float = 0) -> list[sqlite3.Row]:
+        """How many places were right. The router was not sure about one with "or"."""
+        return self.db.execute(
+            "select account, sum(said=chosen) good, count(*) total from verdict"
+            " where at>? and said not like '% or %' and said!='new' group by account",
+            (since,),
+        ).fetchall()
+
+    # Texts that go out in some seconds, so that the user can take them back
+
+    def going(self) -> list[dict[str, Any]]:
+        """The texts that did not all go out yet."""
+        rows = self.db.execute("select body from outbox where not ended").fetchall()
+        return [json.loads(row["body"]) for row in rows]
+
+    def answering(self) -> set[int]:
+        """The tasks to which the user sends an answer now, so autopilot must not be faster."""
+        return {part["task"] for body in self.going() for part in body["parts"] if part["do"] == "answer"}
+
+    def free_draft(self, number: int) -> None:
+        """A second page can still show a draft that goes out."""
+        if any(body["draft"] == number for body in self.going()):
+            raise HubError("this draft goes to an agent now")
+
+    def queue(self, body: dict[str, Any], delay: float) -> int:
+        with self.write():
+            if body["draft"]:
+                self.free_draft(body["draft"])
+            cursor = self.db.execute(
+                "insert into outbox(due,body) values(?,?)", (time.time() + delay, json.dumps(body))
+            )
+            return int(cursor.lastrowid or 0)
+
+    def outbox(self) -> list[sqlite3.Row]:
+        """What waits, and what went out in the last minutes."""
+        return self.db.execute(
+            "select * from outbox where not ended or due>? order by id", (time.time() - SHOWN,)
+        ).fetchall()
+
+    def unqueue(self, number: int) -> dict[str, Any]:
+        with self.write():
+            row = self.db.execute(
+                "select * from outbox where id=? and due>?", (number, time.time())
+            ).fetchone()
+            if not row:
+                raise HubError("too late, the text is on its way")
+            self.db.execute("delete from outbox where id=?", (number,))
+            body = json.loads(row["body"])
+            for part in body["parts"]:
+                if part["do"] == "answer":  # the time of autopilot starts again, as after undo()
+                    self.db.execute(
+                        "update task set autopilot=? where id=? and autopilot>0", (time.time(), part["task"])
+                    )
+            return body
+
+    def hurry(self, number: int) -> None:
+        with self.write():
+            self.db.execute("update outbox set due=min(due,?) where id=?", (time.time(), number))
+
+    def due(self) -> sqlite3.Row | None:
+        look = "select * from outbox where not ended and due<=? order by id limit 1", (time.time(),)
+        if not self.db.execute(*look).fetchone():
+            return None
+        with self.write():  # an "Undo" that is not at its end can still take it away
+            return self.db.execute(*look).fetchone()
+
+    def posted(self, number: int, body: dict[str, Any], ended: bool = False) -> None:
+        with self.write():
+            self.db.execute(
+                "update outbox set body=?, ended=? where id=?", (json.dumps(body), int(ended), number)
+            )
+
+    # What happened
+
+    def last_word(self) -> float:
+        """When the user last wrote to an agent."""
+        row = self.db.execute(
+            "select max(at) from message where author='user' and kind not in ('autopilot','dismissed')"
+        ).fetchone()
+        return row[0] or 0
+
+    def ended_since(self, at: float) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "select * from task where state in ('done','failed') and"
+            " (select max(at) from change where change.task=task.id)>? order by updated",
+            (at,),
         ).fetchall()
 
     def resume(self, agent: Agent, task_id: int) -> None:
@@ -849,7 +967,7 @@ class Store:
 
     def pick(self, task: sqlite3.Row) -> tuple[str, float] | None:
         """What autopilot will answer, and when. A question for the user only is never answered."""
-        if not task["autopilot"] or not task["question"]:
+        if not task["autopilot"] or not task["question"] or task["id"] in self.answering():
             return None
         asked = self.message(task["question"])
         decisions = json.loads(asked["decisions"])
