@@ -7,6 +7,7 @@
 - The router divides one text: each phrase goes to its own task, a new task starts, a question to you gets its answer. It also answers questions such as "What happened while I was away?" (`agent-hub news`). If you correct a place, the router learns it. If you started a router before, delete `AGENTS.md` in its folder and start it again, so that it gets the new rules.
 - An agent that starts a task sees the other open tasks in the same repository. `agent-hub peers` also shows their branches.
 - A message from another Claude session no longer closes a question to you. Before, the hub took it for your answer in the terminal.
+- A scheduled prompt (`/loop` or cron) and a message from a plugin, such as pi-crew, no longer close a question to you either.
 
 ## 0.7.2 (2026-12-30)
 

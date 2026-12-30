@@ -103,17 +103,37 @@ def hook_env(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "then, accepted",
-    [("asks again", False), ("yes, merge", False), ("<task-notification> CI is green", True)],
-    ids=["new-question", "typed", "notification"],
+    "then, written, accepted",
+    [
+        ("asks again", None, False),
+        ("yes, merge", {"origin": {"kind": "human"}}, False),
+        ("yes, merge", None, False),
+        ("<task-notification> CI is green", None, True),
+        ("PR watch tick", {"isMeta": True}, True),
+        ("Worker 1 is done", {"origin": {"kind": "plugin", "name": "pi-crew"}}, True),
+    ],
+    ids=["new-question", "typed", "typed-unknown", "notification", "scheduled", "plugin"],
 )
-def test_an_answer_counts_only_for_the_open_question_the_user_saw(store, task, monkeypatch, then, accepted):
+def test_an_answer_counts_only_for_the_open_question_the_user_saw(
+    store, task, monkeypatch, tmp_path, then, written, accepted
+):
+    monkeypatch.setattr(hooks, "WRITTEN", 0.3)
+    transcript = tmp_path / "conv-1.jsonl"
+    # An old prompt with the same text says nothing about this one.
+    old = {"type": "user", "promptSource": "system", "isMeta": True, "message": {"content": then}}
+    entries = [{**old, "timestamp": "2026-12-01T10:00:00.000Z"}]
+    if written:
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        said = {"content": f"Claude Code says:\n{then}\n\nMore."}
+        entries.append({"type": "user", "promptSource": "x", "timestamp": now, "message": said, **written})
+    transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
     seen = ask(store, task)
     if then == "asks again":
         ask(store, task, "Delete the branch?")
     else:
         hook_env(monkeypatch)
         event = {"session_id": "conv-1", "hook_event_name": "UserPromptSubmit", "prompt": then}
+        event["transcript_path"] = str(transcript)
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
         assert hooks.claude(store) == 0
     if accepted:
