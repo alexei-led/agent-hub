@@ -2962,7 +2962,7 @@ function hold() {
 // The user answers in the line, so autopilot must not answer before the text goes out.
 function decideAll() {
   for (const p of pieces) {
-    const x = p.to === "task" && p.asked && state.now.find((y) => y.id === p.task);
+    const x = p.to === "task" && p.asked && !moved(p) && state.now.find((y) => y.id === p.task);
     if (x) decide(x);
   }
 }
@@ -2998,12 +2998,21 @@ function joined() {
 const allWords = () => (solo() ? $("text").value : joined()[0]);
 // The private account whose work the text is, as far as the user or the router said it.
 function theirWork() {
-  const all = setup ? pieces.map((p) => guess(p)) : [];
-  return report?.space || all.find((g) => g.told && g.only)?.only || "";
+  if (!setup) return report?.space || ""; // the hub knows if it is private
+  return secretOf(report) || pieces.map((p) => guess(p)).find((g) => g.told && g.only)?.only || "";
+}
+// The same, but only as the user selected it. The words speak for themselves, also in a part of the text.
+function selectedOwner() {
+  const owners = pieces.map((p) => p.owner);
+  if (setup) {
+    const places = pieces.flatMap((p) => [p.over.project, ...(p.over.also || [])]);
+    owners.push(secretOf(report), ...places.map((name) => secretOf(name && named(name))));
+  }
+  return owners.find(Boolean) || "";
 }
 // All pieces are one text again.
 function rejoin() {
-  const owner = theirWork();
+  const owner = selectedOwner();
   if (!solo()) {
     $("text").value = allWords();
     if (!report) saved("new", $("text").value);
@@ -3034,7 +3043,7 @@ async function askRouter() {
   const text = $("text").value.trim(),
     g = guess(pieces[0]),
     // The answer to a question of the router is in the changed text, so the same text can go again.
-    input = { text, at: now(), into: report, owner: theirWork() };
+    input = { text, at: now(), into: report, owner: selectedOwner() };
   if (!text || starting || receiving() || speaks("new")) return;
   if (speech?.phase === "correct") changed("new"); // it would change the text under the router
   routing = input;
@@ -3093,7 +3102,7 @@ function settle() {
       .filter((part) => part.ways[0].to !== "question")
       .map(({ ways, n, text, at }) => ({
         ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0])),
-        owner: ways.find((way) => way.owner)?.owner || routing.owner,
+        owner: (ways.length === 1 && ways[0].owner) || routing.owner,
         n,
         text,
         first: text,
@@ -3200,10 +3209,11 @@ async function sendAll() {
     parts = first.map((p) => {
       const group = p.to === "task" ? live.filter((q) => q.task === p.task) : [p],
         words = [...group.map((q) => textOf(q).trim()), ...common].join("\n\n"),
+        owner = [...group, ...pieces.filter((q) => q.to === "all")].map((q) => q.owner).find(Boolean),
         part = group.map((q) => q.n).filter((n) => n !== undefined);
       if (p.to === "task") {
         const to = p.asked ? { do: "answer", question: p.asked } : { do: "add" };
-        return { ...to, task: p.task, text: words, space: p.owner, named: foldersIn(words), part };
+        return { ...to, task: p.task, text: words, space: owner, named: foldersIn(words), part };
       }
       const g = guess(p);
       used.push(g);
@@ -3212,6 +3222,7 @@ async function sendAll() {
         do: "begin",
         text: words,
         ...places(g),
+        space: g.only || owner,
         named: foldersIn(words),
         launch: g.launch,
         workspace: g.workspace,
@@ -3498,6 +3509,7 @@ $("text").value = saved("new");
 if (saved("pieces")) ({ pieces, routing, byHand } = JSON.parse(saved("pieces")));
 $("text").oninput = () => {
   if (!report) saved("new", $("text").value);
+  if (solo() && !$("text").value.trim()) pieces[0].owner = pieces[0].to === "task" ? pieces[0].owner : "";
   hold();
   decideAll();
   changed("new");

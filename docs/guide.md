@@ -24,6 +24,7 @@ The list shows what waits for you first:
 | Autopilot decided | Questions that [autopilot](#autopilot) answered in the last hour |
 | At work | Tasks that continue without you, by agterm workspace |
 | Waiting | Tasks that wait for a check, a review or another task |
+| Drafts | [Texts that you did not send](#drafts), and texts that agents or your iPhone left for you |
 | No task | Claude Code and Pi sessions [without a task](#sessions-without-a-task) |
 
 Push the name of a part to open or close it. "Autopilot decided", "Waiting" and "No task" are closed at first. The page remembers what you select.
@@ -105,14 +106,17 @@ The line at the bottom of the page takes all: work, an answer to an agent, a que
 3. Push "Send", or `Cmd+Enter`. The button says to how many places the text goes. For 10 seconds, "Undo" or the key `u` brings all of it back.
 
 - **For all the others** is an order such as "do not touch dotfiles". The hub adds it to each of the other phrases.
-- **Not sent** is a phrase for which the router found no place. Push it to select one.
+- **Not sent** is a phrase that the router left out. Push it to select a place. Short words such as "listen" stand after "Left out" and do not go out. "Back to one text" brings all your words back.
 - **Where does it go?** The router is not sure. Push one of its two places, or select a different one.
-- **An answer** goes to the open question of a task. If the agent marked the question because it cannot be undone, the hub does not send the answer with other texts: "Open the task and answer" puts your words there.
+- **An answer** goes to the open question of a task. It turns [autopilot](#autopilot) off for this task. If the session of the task is closed, the hub starts it again.
+- **Open the task and answer** shows when an answer needs a look at its question: the agent marked it as impossible to undo, or it asks more than one thing. The button puts your words there, and you send them there.
 - **A question to the router** gets its answer above your text. "Done" clears both. Or change the text and push "Next".
 - **The question of this task changed** shows when an agent asks something new while you look. The hub sends nothing there until you push "Send it there anyway".
 - **Later**, or `Esc`, closes the text and keeps it, also while the router reads. The line then shows it with an orange dot.
 
-If a text cannot go to its place, the page says why and the text is in "Drafts". The page can close after "Send".
+The page can close after "Send". If a text cannot go to its place, the page says why and the text is in "Drafts". An answer that cannot go also turns autopilot off, so that it does not answer in your place.
+
+"Undo" puts the text back in the line. If you write the next one already, or if you push "Undo" on a different page for the text of a private account, the text is in "Drafts".
 
 Without the router, the text is one piece, and you select its place. The page shows a maximum of three open or finished tasks with similar words. "Send it there" selects one.
 
@@ -131,7 +135,13 @@ The page reads the text and fills the settings of a new task. "Change" shows the
 
 The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
 
-`agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. "Drafts" in the list shows them, and also which agent wrote one. Push a draft to read and correct it. Nothing starts until you push "Start".
+`agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. Nothing starts until you push "Start".
+
+### Drafts
+
+"Drafts" in the list shows the texts that wait for you, and also which agent wrote one. Push a draft to read, correct and send it. "Delete" removes it.
+
+The page saves your changes when you close the draft, and keeps them if it loads again before that. If you change one draft on two pages, the hub keeps both texts.
 
 ### Images and voice notes
 
@@ -139,7 +149,7 @@ The session gets a short name from the English words of your text, or from the n
 flowchart LR
   image[Image]:::ext --> hub[Your text]:::core
   sound[Voice note]:::ext --> words[Speech to text<br/>on this Mac]:::core --> hub
-  hub -->|you correct the text<br/>and push Start| agent[The agent gets the text<br/>and opens the images]:::core
+  hub -->|you correct the text<br/>and push Start or Send| agent[The agent gets the text<br/>and opens the images]:::core
 
   classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
   classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
@@ -172,11 +182,20 @@ The microphone is at the bottom of the page and next to each field for an answer
 1. Push the microphone and speak, for a maximum of 5 minutes. The first time, macOS asks if agterm can use the microphone. "Cancel" deletes the recording.
 2. Push it again. After about one second, you see the text as you spoke it.
 3. Some seconds later, Claude removes "um" and repetitions and corrects names and terms. It keeps each language and does not translate. The corrected words have a mark. "As spoken" shows the first text again.
-4. A text from the bottom of the page then goes to the router without a push, if you are on its account.
+4. A text from the bottom of the page then goes to [the router](#the-router) without a push. This occurs only if the view, a repository that you named, or the selected task shows the account.
 
-Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the text, open one, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text. If you close the page itself, the microphone stays on for about one minute, thus push "Cancel" or stop first.
+Nothing goes to a task before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the line, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text. If you close the page itself, the microphone stays on for about one minute, thus push "Cancel" or stop first.
 
-**What goes where.** The sound stays on this Mac. The text goes to Claude (the model Haiku) on the account of the agent that a new task would start, or of the task that you answer. The text of a new task for a private repository goes only to its own account. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
+**What goes where.** The sound stays on this Mac. For the correction, the text goes to Claude (the model Haiku) on one account. The first line that applies selects it:
+
+| What you speak | Account |
+|---|---|
+| An answer in the field of a task | The account of the task |
+| A text for a private task that you selected, or that names a private repository | That private account |
+| A text in the view of a private account | That account |
+| A different text | The account of the agent that a new task would start: of the repository that you name, or of the last one that you used |
+
+In the view "All", the hub cannot know that a text is private if it names no repository. Go to the view of the private account first, or name the repository. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
 
 The microphone is the one of the Mac on which the hub runs. A page on an iPhone or a second Mac does not show the button. For an iPhone, use [a shortcut](#voice-notes-and-images-from-an-iphone).
 
@@ -330,7 +349,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write, speak or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write, speak or select an answer, in the task or in the line at the bottom. While the router reads a text, autopilot waits, because the text can have your answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box in the settings of a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
@@ -396,12 +415,14 @@ The router only proposes. Nothing goes to an agent until you push a button, and 
 2. Push "Start the router" on the page, or type `agent-hub router`. It starts the first router in `config.json`; `--account work` selects a different one. The first time, Claude Code asks if you trust the folder.
 3. Speak or write at the bottom of the page.
 
+The router frequently needs 10 to 60 seconds. You can close the line and look later. If it does not answer in 60 seconds, the page lets you select the place.
+
 The router is a usual session in the workspace `agent-hub`. You can talk to it, close it and start it again. If you close it, the page says so and all else operates. The hub does not start it by itself.
 
 - **Its memory** is in `~/.local/share/agent-hub/router/ACCOUNT`, with its instructions in `AGENTS.md`. These files are yours: the hub writes them one time and does not change them. If you send a phrase to a different place, the router gets this with your next text and writes down what it learned. You can also correct it with words. `agent-hub doctor` shows how often it was right. The key `folder` in `config.json` selects a different folder.
 - **Its agent** can be Claude Code or Pi. To use a session that already runs, tell its agent to run `agent-hub router here`. The agent must be on the same account. It then reads the rules and the memory in this folder.
 - **Its session** is known by a mark, the context `agent-hub router: ACCOUNT`, which agterm keeps. The name and the position of the session are not important.
-- **A private account** needs its own router. The router and the tasks of a different account do not get a text for a repository of the private account, and no draft that an agent of the private account wrote.
+- **A private account** needs its own router. The router and the tasks of a different account do not get a text that names a repository of the private account, that you wrote for one of its tasks, or that comes from one of its drafts. The page then says "this text is work, and the task is not".
 
 ## Something is wrong
 
@@ -538,6 +559,9 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | The agent asks if it can read an image | The installation is older than version 0.6 | Type `agent-hub install`. |
 | "macOS does not let agterm use the microphone" | You refused it before, or the Mac is managed | Turn agterm on in System Settings, Privacy & Security, Microphone. |
 | "speech to text is not installed" | It is a separate download | Type `agent-hub voice --install`. |
+| "The router did not answer" | It asks for a permission, or it is slow | Push "Show the router" and look at its terminal. |
+| "this text is work, and the task is not" | The text names a private repository, or was for a private task | Select a task of that account, or change the words. |
+| "the agent of this task cannot take messages" | You typed `/clear`, or the agent ended | Look at its terminal. Your text is in the line or in "Drafts". |
 | "the terminal of the router has a draft or a dialog" | The hub does not type over your text | Look at the terminal of the router, then ask again. |
 | A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |
 

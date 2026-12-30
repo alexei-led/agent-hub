@@ -4,7 +4,9 @@
 
 - One line at the bottom of the page takes all: work, an answer, a question. It replaces the window for a new task. You see where each phrase goes, change its place with one push, and take all of it back for 10 seconds.
 - Agents of different tasks can write to each other (`agent-hub tell 12 'text'`) and wait for each other (`agent-hub wait --task 12`). The waiting agent wakes when the other task ends or writes. You see the messages in "History". They never count as your answer.
-- The router divides one text: each phrase goes to its own task, a new task starts, a question to you gets its answer. It also answers questions such as "What happened while I was away?" (`agent-hub news`). If you correct a place, the router learns it. If you started a router before, delete `AGENTS.md` in its folder and start it again, so that it gets the new rules.
+- The router divides one text: each phrase goes to its own task, a new task starts, a question to you gets its answer. It also answers questions such as "What happened while I was away?" (`agent-hub news`). If you correct a place, the router learns it. If you started a router before, delete `AGENTS.md` and `.claude/settings.json` in its folder and start it again, so that it gets the new rules and may run the new command.
+- Autopilot waits while the router reads your text, and stops for a task that you answer at the bottom of the page.
+- If you change one draft on two pages, the hub keeps both texts. A change that you did not save stays when the page loads again.
 - An agent that starts a task sees the other open tasks in the same repository. `agent-hub peers` also shows their branches.
 - A message from another Claude session no longer closes a question to you. Before, the hub took it for your answer in the terminal.
 - A scheduled prompt (`/loop` or cron) and a message from a plugin, such as pi-crew, no longer close a question to you either.
