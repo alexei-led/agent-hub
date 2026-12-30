@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- If you correct the router in its terminal, its new proposal replaces the old one on the page. Before, the router made a draft, and the old proposal stayed. A router that you already started gets this too.
+
 ## 0.8.0 (2026-12-30)
 
 - One line at the bottom of the page takes all: work, an answer, a question. It replaces the window for a new task. You see where each phrase goes, change its place with one push, and take all of it back for 10 seconds.

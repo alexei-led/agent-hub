@@ -275,7 +275,10 @@ def route(store: Store, args: argparse.Namespace) -> int:
     store.routed(args.input, session, parts, rest if parts else [], args.answer)
     router.answered(accounts, asked["account"])
     left = f" You left out: {'; '.join(rest)}. If this has content, tell the user." if parts and rest else ""
-    print(f"the user sees your proposal; stop now.{left}")
+    print(
+        f"the user sees your proposal; stop now.{left} If they correct it here, run agent-hub route "
+        f"{args.input} again, not agent-hub new."
+    )
     return 0
 
 

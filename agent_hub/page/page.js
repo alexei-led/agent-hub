@@ -3131,14 +3131,17 @@ const placeOf = (way, text) => ({
 });
 // The answer of the router can come while the line is closed.
 function settle() {
-  if (!routing || routing.done || routing.into !== report) return;
+  if (!routing || routing.into !== report) return;
   const got = routing.id && state.inputs.find((one) => one.id === routing.id);
+  // The router can answer again, after the user corrects it in its terminal.
+  if (routing.done && (!got || got.answered === routing.answered)) return;
   if (!got) {
     routing.late ||= now() - routing.at > 60;
     return;
   }
   if (!setup) return; // the places need the repositories
   if ($("text").value.trim() !== routing.text) {
+    if (routing.done) return; // the user took a phrase out: the line stays as it is
     routing = null; // the answer is about words that changed
     return keep();
   }
@@ -3157,6 +3160,7 @@ function settle() {
     long = got.reply ? [] : got.rest.filter((one) => one.length > 15 && one.includes(" "));
   Object.assign(routing, {
     done: true,
+    answered: got.answered,
     late: !found.length && !got.reply,
     parts: found.length,
     reply: got.reply,

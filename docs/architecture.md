@@ -198,7 +198,7 @@ sequenceDiagram
   Server->>Server: Starts tasks, adds texts, answers
 ```
 
-The hub finds the router by the context of its agterm session, because agterm keeps it after a restart and a name can change. An answer counts one time, and only from the session that got the input. It changes nothing but the proposal on the page.
+The hub finds the router by the context of its agterm session, because agterm keeps it after a restart and a name can change. Only the session that got the input can answer it. It can answer again until you send the text, and the page then shows the new proposal. An answer changes nothing but the proposal on the page.
 
 If the router works, has a draft or is closed, the server types nothing and says so.
 
