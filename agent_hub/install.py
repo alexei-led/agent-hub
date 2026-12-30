@@ -14,6 +14,8 @@ from agent_hub.store import HubError
 
 COMMAND = '"$HOME/.local/bin/agent-hub" claude-hook'
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
+# Claude Code asks before it opens a file outside the project. The images of the user are there.
+READS = "Read(~/.local/state/agent-hub/files/**)"
 
 
 def with_hooks(settings: dict[str, Any]) -> dict[str, Any]:
@@ -29,6 +31,9 @@ def with_hooks(settings: dict[str, Any]) -> dict[str, Any]:
         groups = settings.setdefault("hooks", {}).setdefault(event, [])
         if not any(child.get("command") == COMMAND for group in groups for child in group.get("hooks", [])):
             groups.append({"hooks": [hook]})
+    allowed = settings.setdefault("permissions", {}).setdefault("allow", [])
+    if READS not in allowed:
+        allowed.append(READS)
     return settings
 
 

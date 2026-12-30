@@ -35,7 +35,7 @@ const DAY = 8, // finished tasks of a day before "Show more"
   DAYS = 14,
   UNDO = 10, // seconds to take a drop back
   STALE = 4 * 3600; // a session without a task that is this long idle
-let state = { now: [], drafts: [], sessions: [], trouble: "", spaces: [] },
+let state = { now: [], drafts: [], routes: [], router: {}, sessions: [], trouble: "", spaces: [] },
   tag = "",
   loaded = 0, // when the server answered
   lost = false,
@@ -444,7 +444,7 @@ async function closeStale(all) {
 }
 const shownDrafts = () => (state.drafts || []).filter(mine);
 function draftRow(d) {
-  const text = oneLine(d.text),
+  const text = oneLine(d.text) || (d.files.every(sound) ? "Voice note without text" : "Image"),
     repository = d.project.split("/").pop();
   return el(
     "div",
@@ -454,7 +454,7 @@ function draftRow(d) {
       {
         type: "button",
         class: "row",
-        onclick: () => compose({ hub: d.id, text: d.text, project: d.project }),
+        onclick: () => compose({ hub: d.id, text: d.text, project: d.project, files: d.files }),
       },
       el("strong", null, text),
       el("small", { class: "dim" }, ago(d.at)),
@@ -463,6 +463,7 @@ function draftRow(d) {
         { class: "meta" },
         el("b", null, d.author ? `Written by ${title(d.author)}` : "Draft"),
         repository && el("span", null, repository),
+        d.files.length > 0 && el("span", null, count(d.files.length, "file")),
       ),
     ),
     el(
@@ -474,7 +475,7 @@ function draftRow(d) {
           type: "button",
           class: "plain bad",
           "aria-label": `Delete draft: ${text}`,
-          onclick: (e) => e.detail > 1 || post("draft", { draft: d.id, text: "" }),
+          onclick: (e) => e.detail > 1 || post("draft", { draft: d.id, delete: true }),
         },
         "Delete",
       ),
@@ -1519,6 +1520,7 @@ function drawTask() {
 }
 
 function draw(force) {
+  if ($("new").open) drawAdvice();
   if (!state.spaces.includes(space)) space = "";
   const minute = Math.floor(Date.now() / 60000),
     known = [...other, ...state.now, ...state.sessions],
@@ -1840,6 +1842,9 @@ let setup = null,
   report = null, // the report of a fault or a draft of the hub, which fills the window in place of the draft here
   picker = "",
   words = "", // in the search field of a picker
+  attached = JSON.parse(saved("files") || "[]"), // the files of the text in the window
+  receiving = 0, // files on their way to the hub
+  routing = null, // the last text that the router got
   starting = false;
 const named = (name) => setup.projects.find((p) => p.name === name);
 function mentioned(text) {
@@ -2089,9 +2094,218 @@ function fill() {
           ? ` It leads a team. The workers are ${agentName(g.workers)}.`
           : " It leads a team and selects the agents for the workers."
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
-  $("start").disabled = starting || !!g.fault;
+  $("start").disabled = starting || receiving > 0 || !!g.fault;
+  drawFiles();
+  drawAdvice(g);
   const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
   findSimilar((report && !report.hub) || !about.text ? "" : `/api/similar?${new URLSearchParams(about)}`);
+}
+const sound = (name) => /\.(m4a|wav|mp3|caf|aiff)$/.test(name);
+function setFiles(names) {
+  attached = names;
+  if (!report) saved("files", JSON.stringify(names));
+  fill();
+}
+function drawFiles() {
+  $("files").hidden = !!report && !report.hub;
+  const drawn = `${attached} ${receiving}`;
+  if ($("files").dataset.drawn === drawn) return; // a sound can play here
+  $("files").dataset.drawn = drawn;
+  const remove = (name) =>
+    el(
+      "button",
+      {
+        type: "button",
+        class: "link",
+        "aria-label": sound(name) ? "Remove the voice note" : "Remove the image",
+        onclick: () => {
+          setFiles(attached.filter((other) => other !== name));
+          // The hub still has the draft with this file until the window closes.
+          if (!report?.files?.includes(name)) post("forget", { file: name });
+        },
+      },
+      "✕",
+    );
+  $("files").replaceChildren(
+    ...attached.map((name) =>
+      el(
+        "span",
+        { class: "file" },
+        sound(name)
+          ? button("link", (e) => play(e.target, name), "Listen to the voice note")
+          : el("img", { src: `/api/file?name=${name}`, alt: "Attached image" }),
+        remove(name),
+      ),
+    ),
+    receiving ? el("span", { class: "dim small" }, "The hub reads the file…") : "",
+    button("chip", pasteImage, "Paste from the Mac"),
+  );
+}
+async function play(place, name) {
+  const reply = await fetch(`/api/file?name=${name}`);
+  if (!reply.ok) return note("The voice note is gone.");
+  const player = el("audio", { controls: true, src: URL.createObjectURL(await reply.blob()) });
+  place.replaceWith(player);
+  player.play().catch(() => {});
+}
+// Each way to add a file. A sound also gives its words.
+async function attach(send) {
+  const into = report;
+  receiving++;
+  fill();
+  const got = await send();
+  receiving--;
+  if (!got) return fill();
+  if (!$("new").open || report !== into) {
+    fill();
+    post("forget", { file: got.file });
+    return note("The window closed before the file came. Attach it again.");
+  }
+  setFiles([...attached, got.file]);
+  if (got.fault) note(got.fault);
+  if (!got.text) return;
+  $("text").value = [$("text").value.trimEnd(), got.text].filter(Boolean).join("\n");
+  $("text").oninput();
+}
+const upload = (file) => async () => {
+  try {
+    const reply = await fetch("/api/file", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const got = await reply.json();
+    if (!reply.ok) throw new Error(got.error);
+    return got;
+  } catch (e) {
+    note(e instanceof TypeError ? "The hub did not take the file." : e.message);
+    return null;
+  }
+};
+// agterm gives a page no pasted files, so the server reads the clipboard of the Mac.
+const pasteImage = () => attach(() => post("paste", {}));
+document.addEventListener("paste", (e) => {
+  if (!$("new").open || (report && !report.hub)) return;
+  const all = [...(e.clipboardData?.files || [])];
+  if (!all.length && (e.clipboardData?.types.length || 0) > 0) return; // text
+  e.preventDefault();
+  if (!all.length) pasteImage();
+  for (const file of all) attach(upload(file));
+});
+document.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  const all = [...(e.dataTransfer?.files || [])];
+  if (!all.length) return;
+  e.preventDefault();
+  if (report && !report.hub) return;
+  compose();
+  for (const file of all) attach(upload(file));
+});
+
+// The router says where the text belongs. The user confirms it, and without a router selects the place.
+const routerOf = (g) => (state.router?.[g.home] ? g.home : g.only ? "" : Object.keys(state.router || {})[0]);
+function drawAdvice(g = setup && guess()) {
+  const account = g && !(report && !report.hub) && routerOf(g);
+  $("advice").hidden = !account;
+  if (!account) return;
+  const { session, why } = state.router[account],
+    text = g.text.trim(),
+    mine = routing?.text === text && routing.into === report ? routing : null,
+    answer = mine?.id && state.routes.find((r) => r.id === mine.id),
+    place = answer?.project && setup.projects.find((one) => one.path === answer.project)?.name,
+    late = mine && !answer && now() - mine.at > 60,
+    say = (words) => el("span", { class: "say" }, words),
+    again = (name) => button("plain", () => askRouter(g), name),
+    show = button("link", () => post("select", { session }), "Show the router");
+  const parts =
+    why === "off"
+      ? [say("The router does not run."), button("plain", () => startRouter(account), "Start the router")]
+      : why
+        ? [
+            say(
+              why === "two" ? "Two sessions say that they are the router." : "The agent of the router ended.",
+            ),
+          ]
+        : answer?.task
+          ? [
+              say(["The router: it belongs to ", el("b", null, answer.title)]),
+              button("plain", () => addTo(answer.task), "Add to this task"),
+            ]
+          : answer?.question
+            ? [say(["The router asks: ", el("b", null, answer.question)]), again("Ask again")]
+            : answer
+              ? [
+                  say(["The router: this is new work", place && [" in ", el("b", null, place)], "."]),
+                  place && place !== g.project && button("plain", () => select(place), `Select ${place}`),
+                ]
+              : late
+                ? [say("The router did not answer. Select the place yourself."), show]
+                : mine
+                  ? [say("The router reads the text…"), show]
+                  : text
+                    ? [say("New work, or a part of a task?"), again("Ask the router")]
+                    : [];
+  $("advice").hidden = !parts.length;
+  const drawn = JSON.stringify([account, session, why, !!text, mine, answer, late, g.project]);
+  if ($("advice").dataset.drawn === drawn) return; // the focus stays on its button
+  $("advice").dataset.drawn = drawn;
+  $("advice").replaceChildren(...parts);
+}
+function select(project) {
+  over.project = project;
+  fill();
+}
+async function askRouter(g) {
+  // The answer to the question of the router is in the changed text, so the same text can go again.
+  const input = { text: g.text.trim(), at: now(), into: report };
+  routing = input;
+  drawAdvice();
+  const got = await post("route", {
+    text: g.text,
+    project: named(over.project)?.path || "",
+    files: attached,
+  });
+  if (routing !== input) return;
+  routing = got ? { ...input, id: got.input } : null;
+  drawAdvice();
+}
+async function startRouter(account) {
+  if (await post("router", { account })) note("The router starts. It is ready in some seconds.");
+}
+async function addTo(task) {
+  if (starting || receiving) return;
+  const found = report,
+    text = $("text").value,
+    files = attached;
+  starting = true;
+  fill();
+  const added = await post("add", { task, text, files, draft: found?.hub });
+  starting = false;
+  if (!added) return fill();
+  handedOver(found, text, files);
+  note("Sent to the agent of this task.");
+  goTo(`t${task}`);
+}
+// The text is with an agent now. What the user wrote after that stays.
+function handedOver(found, text, files) {
+  if (found) {
+    found.begun = true;
+    delete drafts[found.draft];
+    saved("drafts", JSON.stringify(drafts));
+  } else if (saved("new") === text) {
+    const rest = attached.filter((name) => !files.includes(name));
+    saved("new", "");
+    saved("files", JSON.stringify(rest));
+    if (report) report.kept = { over: {}, attached: rest };
+    else {
+      $("text").value = "";
+      over = {};
+      attached = rest;
+    }
+  }
+  markDraft();
 }
 // The tasks that are similar to the draft. It asks when the user stops to write, and only the last request counts.
 let similar = "",
@@ -2118,11 +2332,27 @@ function drawSimilar(tasks) {
     ...tasks
       .map((x) => ({ ...x, ...state.now.find((y) => y.id === x.id) }))
       .map((x) =>
-        button(
-          "",
-          () => goTo(key(x)),
-          el("span", null, x.title),
-          el("small", { class: urgent(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
+        el(
+          "div",
+          { class: "place" },
+          button(
+            "",
+            () => goTo(key(x)),
+            el("span", null, x.title),
+            el("small", { class: urgent(x) ? "call" : "dim" }, [kind(x), age(x)].filter(Boolean).join(" · ")),
+          ),
+          // An open question needs its own answer.
+          x.needs !== "question" &&
+            el(
+              "button",
+              {
+                type: "button",
+                class: "link",
+                "aria-label": `Add the text to: ${x.title}`,
+                onclick: () => addTo(x.id),
+              },
+              "Add",
+            ),
         ),
       ),
   );
@@ -2147,7 +2377,8 @@ const markDraft = () => $("add").classList.toggle("draft", !!saved("new").trim()
 async function compose(found) {
   if ($("new").open) return;
   if (found) {
-    report = { ...found, kept: over };
+    report = { ...found, kept: { over, attached } };
+    attached = found.files || [];
     over = found.hub ? {} : { also: [], team: false };
     $("text").value = found.text;
   }
@@ -2195,11 +2426,12 @@ $("new").onclose = () => {
   picker = words = "";
   findSimilar("");
   if (report) {
-    const { hub, text, begun } = report,
+    const { hub, text, files, begun } = report,
       now = $("text").value;
     // An empty field does not delete the draft: "Delete" in the list does.
-    if (hub && !begun && now.trim() && now !== text) post("draft", { draft: hub, text: now });
-    over = report.kept;
+    if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`))
+      post("draft", { draft: hub, text: now, files: attached });
+    ({ over, attached } = report.kept);
     report = null;
     $("text").value = saved("new");
   }
@@ -2208,8 +2440,9 @@ $("new").onclose = () => {
 $("new").querySelector("form").onsubmit = async (e) => {
   e.preventDefault();
   const g = guess(),
+    files = attached,
     found = report; // the user can close the window before the reply, and open it again
-  if (starting || g.fault) return;
+  if (starting || receiving || g.fault) return;
   let closed = false;
   $("new").addEventListener("close", () => (closed = true), { once: true });
   starting = true;
@@ -2225,26 +2458,13 @@ $("new").querySelector("form").onsubmit = async (e) => {
     autopilot: $("pilot").checked,
     goal: found?.goal,
     draft: found?.hub,
+    files,
   });
   starting = false;
   if (!begun) return fill();
-  if (found) found.begun = true;
   saved(`launch ${g.home || ""}`, g.launch);
-  if (found) {
-    delete drafts[found.draft];
-    saved("drafts", JSON.stringify(drafts));
-  } else {
-    saved("project", g.project);
-    // A draft that the user wrote after Start stays.
-    if (saved("new") === g.text) {
-      saved("new", "");
-      if (report) report.kept = {};
-      else {
-        $("text").value = "";
-        over = {};
-      }
-    }
-  }
+  if (!found) saved("project", g.project);
+  handedOver(found, g.text, files);
   $("pilot").checked = false; // each task needs its own yes
   markDraft();
   note("Started. The agent takes the task when it is ready.");

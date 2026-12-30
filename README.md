@@ -32,7 +32,7 @@ To update, type:
 brew upgrade agent-hub
 ```
 
-The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from version 0.1, also type `agent-hub open`.
+The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from a version before 0.6, also type `agent-hub install` and `agent-hub open`.
 
 ## What it does
 
@@ -55,6 +55,8 @@ flowchart LR
 - The page also shows sessions without a task. You can track them without a new start.
 - agterm shows a notification when a task starts to wait for you.
 - You can close a session and continue its task later. The new agent uses the same account and router profile.
+- You can give images and voice notes to a new task, also [from an iPhone](docs/guide.md#voice-notes-and-images-from-an-iphone). Speech becomes text on your Mac.
+- [A router](docs/guide.md#the-router), if you want one, finds the task to which a new text belongs.
 - [Autopilot](docs/guide.md#autopilot) takes the recommended answers for the tasks that you select.
 
 The hub does not make plans, select models or approve permissions.

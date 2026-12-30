@@ -112,6 +112,48 @@ The search for similar tasks is the same for a draft on the page (`/api/similar`
 
 If the worktree of a continued task is gone, the session starts in the main checkout.
 
+## A file and a voice note
+
+```mermaid
+flowchart LR
+  page[Page]:::ext -->|POST /api/file| files[files.py<br/>type from the content]:::core
+  phone[iPhone shortcut]:::ext -->|SSH, stdin| add[agent-hub add]:::core --> files
+  files --> folder[(files/<br/>random names)]:::store
+  files -->|a sound| voice[voice.py]:::core -->|starts| engine[voice.mjs<br/>tinyasr in Node.js]:::ext
+  folder -->|path in the text| agent[Agent]:::ext
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef ext   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef store fill:#fff7ed,stroke:#ea580c,color:#431407
+```
+
+The database has only the names of the files, in the draft. An agent gets the path in the text and opens the file itself, thus this is the same for Claude Code and Pi. The models do not read sound, so an agent gets only the text of a voice note.
+
+agterm gives its pages no pasted files, no file dialog and no microphone. For this reason, the server reads the clipboard when you push the button, and the iPhone uses a shortcut. `agent-hub open` turns on `--file-drops` of agterm.
+
+The models of tinyasr are not in the package. `agent-hub voice --install` downloads them from one commit and compares their SHA-256. The hub operates without them.
+
+## The router
+
+```mermaid
+sequenceDiagram
+  participant Page
+  participant Server
+  participant Router as Router session
+  participant DB as hub.db
+  Page->>Server: Find the place for this text
+  Server->>DB: Input 41, for this session
+  Server->>Router: Types: [agent-hub] Input 41 …
+  Router->>DB: agent-hub route 41 --task 12
+  DB-->>Page: Proposal
+  Note over Page: You push "Add to this task"
+  Page->>Server: The text, for task 12
+```
+
+The hub finds the router by the context of its agterm session, because agterm keeps it after a restart and a name can change. An answer counts one time, and only from the session that got the input. It changes nothing but the proposal on the page. If you selected the place before, it has no effect.
+
+If the router works, has a draft or is closed, the server types nothing and says so.
+
 ## Data
 
 ```mermaid
@@ -123,6 +165,12 @@ erDiagram
   DRAFT {
     text text "until the user starts it"
     text author "an agent, or empty for the user"
+    json files "names in the folder files"
+  }
+  ROUTE {
+    text session "of the router"
+    int task "its proposal, or empty"
+    real answered
   }
   TASK {
     int id
@@ -190,11 +238,14 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 | `config.py` | Accounts, spaces and launch commands from `config.json` |
 | `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
 | `server.py`, `page/` | The page and its API |
+| `files.py` | Images and sounds: types, storage, clipboard |
+| `voice.py`, `voice.mjs` | Speech to text |
+| `router.py` | The session and the folder of the router, and its input |
 | `term.py` | All calls to `agtermctl`, and the question on a screen |
 | `cli.py`, `install.py` | Commands and installation |
 | `log.py`                | The log for diagnosis                                                     |
 | `trace.py`, `doctor.py` | Reports from the log and the database. They only read.                    |
-| `phone.py` | Examines and corrects the SSH server that a paired iPhone uses |
+| `phone.py` | Examines and corrects the SSH server that a paired iPhone uses, and lets a shortcut in |
 | `pi/index.ts` | The Pi extension |
 
 ## The log
@@ -237,6 +288,9 @@ The store writes its events after the commit, so a change that was rolled back i
 
 - The server listens only on `127.0.0.1` and accepts requests only from its own page. agterm can show that page on an iPhone or a second Mac through its SSH connection. The port there is different, thus the server does not examine the port. `agent-hub phone --allow` lets the SSH server forward only to the ports of this Mac.
 - A program that operates as you can write to the database. The hub cannot prevent this. Claude Code then gets a false answer as your input. Such a program can also type in your terminals without the hub.
+- The server takes a file only from its page, and finds the type in the content. It gives back only files with its own random names. Another site cannot show them.
+- The key of an iPhone shortcut has `restrict` and one fixed command in `authorized_keys`. A person with this key can put drafts on your page, but cannot start one.
+- The router reads your texts, thus it can propose the wrong place. It cannot send, start or approve: only your button does. The text goes to the task without changes.
 - Your answer on the page is an approval of what the question says. If you turn on autopilot for a task, its answers are approvals too. Permission prompts stay in the terminal.
 - The hub types only what you wrote, the question that you answered, the number of the task, and fixed requests to the agent. It does not type the text of other tasks.
 - The log and the reports have no text. A kept screen has the text of a terminal; the hub keeps none for a `private` account.

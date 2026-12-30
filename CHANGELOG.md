@@ -3,6 +3,13 @@
 ## Unreleased
 
 - `agent-hub new 'Fix the export'` puts a draft of a task on the page from a terminal, a script or an agent. "Drafts" in the list shows them. You read and correct a draft in the window for a new task, and only you can start it.
+- A new task can have images: drag a file to the page, push "Paste from the Mac" or `Cmd+V`, or type `agent-hub new --file screen.png`. The agent opens them.
+- A new task can have a voice note. The hub changes it into text on this Mac, and you correct the text before you start. Install this one time with `agent-hub voice --install`. It needs Node.js.
+- A shortcut on the iPhone can send a voice note, an image or a text to "Drafts". `agent-hub phone --key` gives it a key that can do only this.
+- "Add" next to a similar task sends your text to that task and does not start a new one.
+- The router: an agent with its own memory that says if a text is new work or a part of a task. You confirm it. Turn it on with `router` in `config.json`. The hub operates as before without it.
+
+After this update, type `agent-hub install`, so that Claude Code can open the images, and `agent-hub open`, so that you can drag files to the page.
 
 ## 0.5.0 (2026-12-29)
 

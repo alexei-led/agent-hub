@@ -1,6 +1,6 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
-  "files": { "includes": ["agent_hub/page/**", "pi/**", "biome.json"] },
+  "files": { "includes": ["agent_hub/page/**", "agent_hub/*.mjs", "pi/**", "biome.json"] },
   "formatter": { "indentStyle": "space", "lineWidth": 110 },
   "linter": {
     "rules": {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -88,6 +89,24 @@ def agent(node: dict[str, Any]) -> str:
     """claude or pi, if it runs in the main pane of the session, also behind a launcher."""
     names = {Path(part).name for part in (node.get("foreground") or [])[:2]}
     return next((kind for kind in ("claude", "pi") if kind in names), "")
+
+
+def open_session(command: str, title: str, folder: str, workspace: str, name: str = "") -> str:
+    """workspace is an id. name is a workspace that agterm creates when it does not exist."""
+    # Launchers can be functions of an interactive zsh.
+    return ctl(
+        "session",
+        "new",
+        "--no-select",
+        "--name",
+        title,
+        "--cwd",
+        folder,
+        *(["--workspace", workspace] if workspace else []),
+        *([f"--workspace-name={name}", "--create-workspace"] if name else []),
+        "--command",
+        shlex.join(["/bin/zsh", "-lic", command]),
+    ).strip()
 
 
 def screen(session: str) -> str:

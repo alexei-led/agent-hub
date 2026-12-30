@@ -27,6 +27,8 @@ class Config:
     accounts: dict[str, dict[str, Any]] = field(default_factory=dict)
     launch: dict[str, str] = field(default_factory=dict)
     projects: list[str] = field(default_factory=list)
+    router: dict[str, dict[str, Any]] = field(default_factory=dict)
+    voice: dict[str, Any] = field(default_factory=dict)
 
     def folders(self, kind: str) -> dict[str, Path]:
         return {
@@ -165,6 +167,13 @@ def load() -> Config:
             isinstance(command, str) for command in launch.values()
         ):
             raise ValueError("accounts holds objects and launch holds commands")
+        router, voice = raw.get("router", {}), raw.get("voice", {})
+        if not all(isinstance(one, dict) and isinstance(one.get("command"), str) for one in router.values()):
+            raise ValueError("router holds an object with a command for each account")
+        if not isinstance(voice.get("command", ""), str) or not all(
+            isinstance(term, str) for term in voice.get("terms", [])
+        ):
+            raise ValueError("voice holds a command and a list of terms")
         for rules in accounts.values():
             for owner in rules.get("owners", []):
                 re.compile(owner)
@@ -172,4 +181,4 @@ def load() -> Config:
         return Config()
     except (OSError, ValueError, AttributeError, TypeError, re.error) as error:
         raise HubError(f"cannot use {path}: {error}") from error
-    return Config(accounts, launch, projects)
+    return Config(accounts, launch, projects, router, voice)
