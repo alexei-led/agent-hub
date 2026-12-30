@@ -399,6 +399,8 @@ flowchart LR
 
 The router only proposes. Nothing goes to an agent until you push a button, and each agent gets your words, not the words of the router. The hub refuses a part that is not an exact quote from your text.
 
+You can also correct a proposal in the terminal of the router. The new proposal then replaces the old one on the page. This is possible until you send the text.
+
 1. Add the command of the router to `config.json`, for each account that needs one. A fast setting is sufficient:
 
    ```json

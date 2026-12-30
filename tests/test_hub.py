@@ -1548,7 +1548,11 @@ def test_the_parts_have_only_words_of_the_user(answer, parts, rest):
     assert [(part["ways"][0]["to"], part["text"]) for part in found] == parts and left == rest
 
 
-def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypatch):
+def test_the_router_can_correct_its_proposal_until_the_user_sends_it(
+    hub, store, task, agterm, routed, monkeypatch
+):
+    agterm["S1"] = {**agterm["S1"], "foreground": ["claude"]}
+
     def answer(*args, parts=""):
         monkeypatch.setattr(sys, "stdin", io.StringIO(parts))
         return cli.run(cli.parser().parse_args(["route", *args]))
@@ -1570,9 +1574,15 @@ def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypat
         ["Also"],
         [{"to": "task", "task": task, "title": "Fix sign-in", "owner": ""}],
     )
-    with pytest.raises(HubError, match="not open"):
-        answer(str(number), "--answer", "Again")
+    assert answer(str(number), "-", parts="new: the CSV export") == 0  # the user corrected the router
+    [again] = json.loads(hub("GET", "/api/state")[1])["inputs"]
+    assert again["parts"][0]["ways"][0]["to"] == "new" and again["answered"] > shown["answered"]
     assert len(store.messages(task)) == 0  # only the user sends the text
+    part = {"do": "add", "task": task, "text": "the CSV export"}
+    code, reply = hub("POST", "/api/send", {"input": number, "parts": [part], "files": []})
+    assert code == 200, reply
+    with pytest.raises(HubError, match="sent input"):
+        answer(str(number), "-", parts="new: the CSV export")
 
 
 def test_texts_go_out_together_and_none_is_lost(hub, store, accounts, agterm, routed, monkeypatch, tmp_path):

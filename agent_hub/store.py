@@ -481,12 +481,12 @@ class Store:
             self.db.execute("delete from input where id=?", (number,))
 
     def input(self, number: int, session: str) -> sqlite3.Row:
-        """Only the session that got the input can answer it, one time."""
-        row = self.db.execute(
-            "select * from input where id=? and session=? and answered is null", (number, session)
-        ).fetchone()
+        """Only the session that got the input can answer it, again until the user sends the text."""
+        row = self.db.execute("select * from input where id=? and session=?", (number, session)).fetchone()
         if not row:
             raise HubError(f"input {number} is not open for this session")
+        if self.db.execute("select 1 from outbox where json_extract(body,'$.input')=?", (number,)).fetchone():
+            raise HubError(f"the user sent input {number} already: tell them, and do not make a draft of it")
         return row
 
     def routed(self, number: int, session: str, parts: list[Any], rest: list[str], reply: str) -> None:
@@ -505,7 +505,7 @@ class Store:
     def inputs(self) -> list[sqlite3.Row]:
         """The answers that the page can still show."""
         return self.db.execute(
-            "select id, parts, rest, reply from input where answered>?", (time.time() - SHOWN,)
+            "select id, parts, rest, reply, answered from input where answered>?", (time.time() - SHOWN,)
         ).fetchall()
 
     def judge(self, account: str, text: str, said: str, chosen: str) -> None:
