@@ -43,10 +43,11 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 | `o` | Show the terminal |
 | `/` | Find a task |
 | `n` | Write a new task |
+| `m` | Speak a new task |
 | `d` | Show finished tasks |
 | `?` | Show all keys |
 
-You can undo an answer for 3 seconds. To speak a text, use the dictation of the Mac or the iPhone, or [a voice note](#voice-notes).
+You can undo an answer for 3 seconds. To speak a text, push [the microphone](#speak).
 
 ### The page on an iPhone
 
@@ -132,9 +133,32 @@ The hub knows PNG, JPEG, GIF, WebP and HEIC images, and M4A, WAV, MP3, CAF and A
 
 Claude Code can open the images because `agent-hub install` permits it to read this folder, and only this one.
 
+### Speak
+
+```mermaid
+flowchart LR
+  push[Push the microphone,<br/>speak, push again]:::up --> said[Text as spoken,<br/>made on this Mac]:::core
+  said --> right[Corrected text<br/>from Claude]:::core --> you[You read it<br/>and push Start or Send]:::up
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+The microphone is in the window for a new task and next to each field for an answer. The key `m` opens the window and starts to record. First, [install speech to text](#voice-notes).
+
+1. Push the microphone and speak, for a maximum of 5 minutes. The first time, macOS asks if agterm can use the microphone. "Cancel" deletes the recording.
+2. Push it again. After about one second, you see the text as you spoke it.
+3. Some seconds later, Claude removes "um" and repetitions and corrects names and terms. It keeps each language and does not translate. The corrected words have a mark. "As spoken" shows the first text again.
+
+Nothing goes to an agent before you push "Start" or "Send". If you change the text while Claude works, your text stays. If you close the window, open one, or go to a different task while you speak, the recording stops and goes to "Drafts" with its text. If you close the page itself, the microphone stays on for about one minute, thus push "Cancel" or stop first.
+
+**What goes where.** The sound stays on this Mac. The text goes to Claude (the model Haiku) on the account of the agent that you see in the window, or of the task that you answer. The text of a new task for a private repository goes only to its own account. The correction starts Claude with the line `claude ACCOUNT` in `launch`. Without this line, you get the text as spoken. To get no correction, write `"voice": { "correct": false }` in `config.json`.
+
+The microphone is the one of the Mac on which the hub runs. A page on an iPhone or a second Mac does not show the button. For an iPhone, use [a shortcut](#voice-notes-and-images-from-an-iphone).
+
 ### Voice notes
 
-The hub changes a voice note into text on this Mac. No sound goes to a server. Install this one time. It needs [Node.js](https://nodejs.org) and downloads 36 MB:
+The hub changes a sound into text on this Mac. No sound goes to a server. Install this one time. It needs [Node.js](https://nodejs.org) and downloads 36 MB:
 
 ```sh
 brew install node
@@ -157,10 +181,10 @@ Two keys in `config.json` change this:
 ```
 
 - `terms` has the words that you use frequently. It replaces the list of the hub. Some 20 terms are a good number.
-- `command` selects a different program. The hub adds the path of the sound at the end and reads the text from stdout. `terms` then has no effect.
+- `terms` also goes to Claude for the correction, with the names of your repositories.
+- `command` selects a different program. The hub adds the path of the sound at the end and reads the text from stdout. `terms` then has an effect only on the correction.
 
-`agent-hub voice FILE` prints the text of a sound. The page has no button to record, because agterm does not give its pages the microphone.
-
+`agent-hub voice FILE` prints the text of a sound.
 ### Voice notes and images from an iPhone
 
 agterm on the iPhone cannot give a file to the page. A shortcut sends it through SSH and makes a draft.
@@ -282,7 +306,7 @@ The search knows only the tasks of the hub, not older sessions.
 
 ## Autopilot
 
-Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
+Autopilot takes the recommended answers when you do not answer for 10 seconds. A bar below the list shows the answer and the time that is left, with "Stop". The question shows the same. "Stop, I decide" turns autopilot off. It also turns off when you start to write, speak or select an answer. It is off until you turn it on for a task: use the switch below the title of the task, the key `a`, or the box when you write a new task. The same switch turns it off.
 
 ```mermaid
 flowchart LR
@@ -462,7 +486,7 @@ An agent on your work account can do a personal task. The page then shows the ta
 | `private` | Agents on other accounts cannot read or start these tasks |
 | `projects` | Folders with repositories. You can start a task in each repository. |
 | `launch` | Command for `agent account router`. `*` is the name of the router profile |
-| `voice` | [Words and program](#voice-notes) for speech to text |
+| `voice` | [Words and program](#voice-notes) for speech to text, and [the correction](#speak) |
 | `router` | [The router](#the-router) of each account: `command`, `continue` and `folder` |
 
 A router profile selects the models of an agent. It has no relation to [the router](#the-router) of the hub. The hub gets the profile from the agent:
@@ -486,6 +510,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |
 | On the iPhone, the terminals operate but the page does not open | The SSH server refuses to forward to localhost | Type `agent-hub phone`, then `agent-hub phone --allow`. |
 | The agent asks if it can read an image | The installation is older than version 0.6 | Type `agent-hub install`. |
+| "macOS does not let agterm use the microphone" | You refused it before, or the Mac is managed | Turn agterm on in System Settings, Privacy & Security, Microphone. |
 | "speech to text is not installed" | It is a separate download | Type `agent-hub voice --install`. |
 | "the terminal of the router has a draft or a dialog" | The hub does not type over your text | Look at the terminal of the router, then ask again. |
 | A task is in the wrong space | No rule matches its repository | Add the owner or the folder. New tasks use the new rule. |

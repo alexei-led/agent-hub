@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from agent_hub import __version__, brief, config, doctor, files, log, router, term, voice
+from agent_hub.microphone import microphone
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
 PORT = 7431
@@ -100,6 +101,7 @@ class View:
         self.fetching: set[tuple[str, str]] = set()
         self.pool: ThreadPoolExecutor | None = None
         self.stale, self.seen = True, -1
+        self.port = 0
         self.snapshot: tuple[str, bytes, dict[str, Any]] = ("", b"", {})
         self.changed = threading.Condition()
         self.moved = threading.Event()  # agterm said that something changed
@@ -179,6 +181,7 @@ class View:
                 "trouble": trouble,
                 "spaces": list(accounts.accounts),
                 "version": __version__,
+                "port": self.port,
             }
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
@@ -773,10 +776,28 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         return {"task": task}
     elif name == "draft":
         if body.get("delete"):
-            files.drop(store.drop_draft(int(body["draft"])))
+            names = store.drop_draft(int(body["draft"]))
+            if not body.get("keep"):  # the window for a new task has them now
+                files.drop(names)
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
             files.drop(store.edit_draft(int(body["draft"]), str(body["text"]), names, seen))
+    elif name == "listen":
+        voice.ready()  # not after the user spoke
+
+        def left(name: str, where: tuple[str, str]) -> None:
+            with closing(Store(store.path)) as own:
+                recorded(own, name, where)
+
+        return {"file": microphone.start(draft_place(store, config.load(), body), left)}
+    elif name == "heard":
+        return heard(store, str(body["file"]), bool(body.get("cancel")))
+    elif name == "later":
+        # The window for a new task closed before its file came.
+        project, space = draft_place(store, config.load(), body)
+        store.add_draft(str(body.get("text") or ""), project, space, files=[str(body["file"])])
+    elif name == "correct":
+        return corrected(store, body)
     elif name == "forget":
         files.drop([str(body["file"])])
     elif name == "paste":
@@ -835,9 +856,76 @@ def number(asked: Any) -> int:
     return task if isinstance(task, int) else 0
 
 
-def receive(data: bytes) -> dict[str, Any]:
+def answered(store: Store, body: dict[str, Any]) -> tuple[str, str]:
+    """The account that gets this answer, and the folder of its session."""
+    if body.get("task"):
+        return store.task(int(body["task"]))["account"] or "", ""
+    node = term.sessions().get(str(body["session"]), {})
+    pane = next((one["paneID"] for one in node.get("surfaces", []) if one["kind"] == "left"), "")
+    agent = store.agent_in(pane)
+    return agent.account if agent else "", node.get("cwd") or ""
+
+
+def draft_place(store: Store, accounts: config.Config, body: dict[str, Any]) -> tuple[str, str]:
+    """The project and the account of a draft, so that private work stays private there."""
+    if body.get("task") or body.get("session"):
+        account, folder = answered(store, body)
+        space = (
+            store.task(int(body["task"]))["space"]
+            if body.get("task")
+            else folder and accounts.owner(folder, [])
+        )
+        return "", next((one for one in (space, account) if one and accounts.private(one)), account)
+    project = store.draft(int(body["draft"]))["project"] if body.get("draft") else ""
+    return project, min(reserved(store, accounts, body), default="")
+
+
+def heard(store: Store, name: str, cancel: bool = False) -> dict[str, Any]:
+    where = microphone.stop(name)
+    try:
+        if cancel:
+            files.drop([name])
+            return {}
+        return recorded(store, name, where)
+    finally:
+        microphone.unsaved.discard(name)
+
+
+def recorded(store: Store, name: str, where: tuple[str, str]) -> dict[str, Any]:
+    """The recording is a draft first, and the page takes it from there: the page can be gone at any time."""
+    draft = store.add_draft("", *where, files=[name])
+    got = receive(name)
+    if got.get("text"):
+        store.hear_draft(draft, got["text"])
+    return {**got, "draft": draft}
+
+
+def corrected(store: Store, body: dict[str, Any]) -> dict[str, Any]:
+    """The words of the user go to Claude on the account that also gets the text itself, and to no other one."""
+    accounts, text = config.load(), str(body["text"])
+    if body.get("task") or body.get("session"):
+        account = answered(store, body)[0]
+    else:
+        account = str(body["account"])
+        if reserved(store, accounts, body) - {account}:
+            return {"text": ""}
+    launcher = accounts.launcher("claude", account, "") if accounts.voice.get("correct", True) else None
+    if not launcher:
+        return {"text": ""}
+    known = accounts.names()
+    with ThreadPoolExecutor() as pool:  # git says the owner of each repository
+        owners = pool.map(lambda path: accounts.owner(str(path), []), known.values())
+        names = [
+            name for name, owner in zip(known, owners) if owner == account or not accounts.private(owner)
+        ]
+    try:
+        return {"text": voice.correct(text, launcher, names)}
+    except HubError as error:
+        return {"text": "", "fault": str(error)}
+
+
+def receive(name: str) -> dict[str, Any]:
     """A file that the user put on the page. A sound becomes text, and stays if that fails."""
-    name = files.keep(data)
     if not files.sound(name):
         return {"file": name}
     try:
@@ -957,7 +1045,7 @@ def server(store: Store, port: int = PORT) -> Hub:
                 self.close_connection = True  # the rest of the file is not read
                 return self._json(413, {"error": f"the file is larger than {files.MOST >> 20} MB"})
             try:
-                return self._json(200, receive(self.rfile.read(size)))
+                return self._json(200, receive(files.keep(self.rfile.read(size))))
             except (HubError, OSError) as error:
                 log.failed("action.refused", error, call="file")
                 self._json(409, {"error": str(error)})
@@ -988,6 +1076,8 @@ def server(store: Store, port: int = PORT) -> Hub:
                 elif address.path in lists:
                     query = {key: values[0] for key, values in parse_qs(address.query).items()}
                     value = lists[address.path](**query)
+                elif address.path == "/api/level":
+                    return self._json(200, microphone.listen(parse_qs(address.query).get("file", [""])[0]))
                 elif address.path == "/api/start":
                     value = where(config.load())
                 else:
@@ -1021,6 +1111,9 @@ def server(store: Store, port: int = PORT) -> Hub:
             started, asked = time.time(), {}
             try:
                 asked = json.loads(body)
+                # On an iPhone, the page has a different port, and the user does not sit at this microphone.
+                if name == "listen" and not self.headers["Host"].endswith(f":{hub.server_port}"):
+                    raise HubError("the microphone is on the Mac of the hub: open the page there")
                 if name == "log":
                     page_said(asked)
                     return self._json(200, {})
@@ -1046,5 +1139,5 @@ def server(store: Store, port: int = PORT) -> Hub:
             pass
 
     hub = Hub(("127.0.0.1", port), Handler)
-    hub.view = view
+    hub.view, view.port = view, hub.server_port
     return hub

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from agent_hub import __version__, brief, config, doctor, files, hooks, log, phone, router, term, trace, voice
 from agent_hub.install import install
+from agent_hub.microphone import microphone
 from agent_hub.server import PORT, Hub, server
 from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
 
@@ -25,16 +26,7 @@ WORDS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*( [A-Za-z0-9][A-Za-z0-9-]*){1,3}")
 URL = f"http://127.0.0.1:{PORT}/"
 
 
-def home(root: Path) -> Path:
-    """Homebrew deletes the folder of a version on update; its opt link always leads to the current one."""
-    parts = root.parts
-    if "Cellar" not in parts:
-        return root
-    at = parts.index("Cellar")
-    return Path(*parts[:at], "opt", parts[at + 1], *parts[at + 3 :])
-
-
-LAUNCHER = home(Path(__file__).resolve().parents[1]) / "bin/agent-hub"
+LAUNCHER = voice.home(Path(__file__).resolve().parents[1]) / "bin/agent-hub"
 
 
 def caller(store: Store) -> Agent:
@@ -108,12 +100,17 @@ def updated() -> bool:
 
 def follow_updates(hub: Hub, port: int) -> None:
     """Become the server of an installed update. The process stays, so agterm keeps the session and its page."""
-    while not updated():
+    while True:
         time.sleep(2)
-    with hub.view.acting:  # no action of the user in agterm is half done
-        log.write("server.updating")
-        hub.view.stop()
-        os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
+        if not updated() or microphone.unsaved:
+            continue
+        # No action of the user in agterm is half done, and no recording starts.
+        with hub.view.acting, microphone.lock:
+            if microphone.unsaved:
+                continue
+            log.write("server.updating")
+            hub.view.stop()
+            os.execv(sys.executable, [sys.executable, str(LAUNCHER), "serve", "--port", str(port)])
 
 
 def log_thread_faults() -> None:

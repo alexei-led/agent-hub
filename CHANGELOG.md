@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 (2026-12-30)
+
+- Speak a task or an answer: push the microphone, speak, push again, or use the key `m`. The sound becomes text on this Mac. Then Claude removes "um" and repetitions and corrects names and terms, in the languages that you spoke. The corrected words have a mark, and "As spoken" shows the first text. Nothing goes to an agent before you push "Start" or "Send".
+- If you close the window for a new task before an image or a voice note is ready, it goes to "Drafts". Before, you had to attach it again.
+
 ## 0.6.0 (2026-12-30)
 
 - `agent-hub new 'Fix the export'` puts a draft of a task on the page from a terminal, a script or an agent. "Drafts" in the list shows them. You read and correct a draft in the window for a new task, and only you can start it.

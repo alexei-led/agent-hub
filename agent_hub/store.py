@@ -338,6 +338,14 @@ class Store:
             )
             return [name for name in old if name not in kept]
 
+    def hear_draft(self, number: int, text: str) -> None:
+        """The text of a recording. The user can write in the draft, or delete it, before the text is ready."""
+        with self.write():
+            self.db.execute(
+                "update draft set text=case text when '' then ? else text||char(10)||? end where id=?",
+                (text, text, number),
+            )
+
     def drop_draft(self, number: int) -> list[str]:
         """Returns its files: a task can still use them."""
         with self.write():

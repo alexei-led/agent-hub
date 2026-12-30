@@ -56,6 +56,7 @@ flowchart LR
 - agterm shows a notification when a task starts to wait for you.
 - You can close a session and continue its task later. The new agent uses the same account and router profile.
 - You can give images and voice notes to a new task, also [from an iPhone](docs/guide.md#voice-notes-and-images-from-an-iphone). Speech becomes text on your Mac.
+- [Push the microphone](docs/guide.md#speak) and speak a task or an answer. Claude removes "um" and corrects names, and you read the text before you send it.
 - [A router](docs/guide.md#the-router), if you want one, finds the task to which a new text belongs.
 - [Autopilot](docs/guide.md#autopilot) takes the recommended answers for the tasks that you select.
 
