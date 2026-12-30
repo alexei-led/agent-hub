@@ -2832,15 +2832,20 @@ async function attach(send) {
   const got = await send();
   coming.splice(coming.indexOf(into), 1);
   if (!got) return fill();
-  if (!$("new").open || report !== into) {
+  const closed = !$("new").open || report !== into;
+  if (closed || (got.text && apart())) {
     fill();
     if (await post("later", { ...from, text: got.text, files: [got.file] }))
-      note("You closed the text before the file came. The file is in Drafts.");
+      note(
+        closed
+          ? "You closed the text before the file came. The file is in Drafts."
+          : "These phrases are for two private accounts. The file is in Drafts.",
+      );
     return;
   }
   setFiles([...attached, got.file]);
   if (got.fault) note(got.fault);
-  if (!got.text || apart()) return;
+  if (!got.text) return;
   if (!solo() || routing) rejoin(); // the router did not see these words
   $("text").value = [$("text").value.trimEnd(), got.text].filter(Boolean).join("\n");
   $("text").oninput();
