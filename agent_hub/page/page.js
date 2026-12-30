@@ -927,7 +927,6 @@ function speakNew() {
 }
 async function speak(into, x) {
   if ((speech && speaks(speech.into)) || (into === "new" && (locked() || (report && !report.hub)))) return;
-  if (into === "new") rejoin(); // more words, or a correction: the router reads all of it again
   const mine = { into, x, report, phase: "wait", levels: Array(40).fill(-60) };
   speech = mine;
   if (x) decide(x); // autopilot must not answer while the user speaks
@@ -939,6 +938,7 @@ async function speak(into, x) {
       return drawVoice();
     }
   }
+  if (into === "new") rejoin(); // more words, or a correction: the router reads all of it again
   const started = await post("listen", whose(x));
   if (started) Object.assign(mine, { phase: "record", since: Date.now(), file: started.file });
   else speech = null;
@@ -989,8 +989,8 @@ async function took({ into, file }, { draft, text }) {
   const found = into === "new" && report;
   if (found) {
     const now = { text: $("text").value, files: attached };
-    const { hub, project, space: owner } = found,
-      order = { draft: hub, ...now, seen: found.files, base: found.text, project, space: owner },
+    const { hub, project } = found,
+      order = { draft: hub, ...now, seen: found.files, base: found.text, project, space: theirWork() },
       kept = await post("draft", order);
     if (!kept) return;
     Object.assign(found, now, kept.moved ? { hub: kept.moved, files: kept.files } : {});
@@ -2220,6 +2220,8 @@ function mentioned(text) {
   }
   return places.sort((a, b) => a[0] - b[0]).map((place) => place[1]);
 }
+// The private account of a task. A piece keeps it as owner: the page does not know each finished task.
+const secretOf = (x) => [x?.space, x?.account].find((s) => setup.private.includes(s)) || "";
 function guess(p = pieces[nth]) {
   const over = p.over,
     text = textOf(p),
@@ -2235,7 +2237,7 @@ function guess(p = pieces[nth]) {
     used = [project, ...also].filter(Boolean),
     unknown = used.find((name) => !named(name)),
     task = p.to === "task" && [...state.now, ...other].find((x) => x.id === p.task),
-    theirs = [task?.space, task?.account].find((s) => setup.private.includes(s)),
+    theirs = p.owner || secretOf(task),
     // A private repository or task takes only agents of its account.
     only = [theirs, ...[...used, ...names].map((name) => named(name)?.space), report?.space].find((s) =>
       setup.private.includes(s),
@@ -2315,7 +2317,7 @@ function choices(g) {
   return {
     place: () => {
       const p = pieces[nth],
-        go = (more) => () => Object.assign(p, { to: "", task: 0, ways: null }, more),
+        go = (more) => () => Object.assign(p, { to: "", task: 0, ways: null, owner: "" }, more),
         near = [...new Set([g.project, ...mentioned(textOf(p)), ...state.now.flatMap((x) => x.repos)])];
       return [
         ...state.now
@@ -2327,7 +2329,7 @@ function choices(g) {
             text: x.question ? `Answer: ${asked1(x)}` : x.title,
             why: x.question ? x.title : where(x),
             on: p.to === "task" && p.task === x.id,
-            run: go({ to: "task", task: x.id, asked: x.question?.id || 0 }),
+            run: go({ to: "task", task: x.id, asked: x.question?.id || 0, owner: secretOf(x) }),
           })),
         ...(typed ? names : near.filter(named).slice(0, 3)).slice(0, 8).map((name) => ({
           text: `New task in ${name}`,
@@ -2720,7 +2722,7 @@ function drawPlaces(shown) {
                   return button(
                     "plain",
                     () => {
-                      Object.assign(p, to, { ways: null });
+                      Object.assign(p, to, { ways: null, owner: to.owner || p.owner });
                       keep();
                       fill();
                     },
@@ -2957,9 +2959,17 @@ function hold() {
   const edit = { text, files: attached, base: report.text, seen: report.files };
   saved("unsaved", JSON.stringify({ ...unsaved(), [report.hub]: edit }));
 }
+// The user answers in the line, so autopilot must not answer before the text goes out.
+function decideAll() {
+  for (const p of pieces) {
+    const x = p.to === "task" && p.asked && state.now.find((y) => y.id === p.task);
+    if (x) decide(x);
+  }
+}
 // The text outlives the page, also with its places.
 function keep() {
   hold();
+  decideAll();
   if (!report) saved("pieces", JSON.stringify({ pieces, routing, byHand }));
   queueMicrotask(draw); // the list shows where the text goes
 }
@@ -2986,14 +2996,20 @@ function joined() {
   return [out + routing.text.slice(last), at];
 }
 const allWords = () => (solo() ? $("text").value : joined()[0]);
+// The private account whose work the text is, as far as the user or the router said it.
+function theirWork() {
+  const all = setup ? pieces.map((p) => guess(p)) : [];
+  return report?.space || all.find((g) => g.told && g.only)?.only || "";
+}
 // All pieces are one text again.
 function rejoin() {
+  const owner = theirWork();
   if (!solo()) {
     $("text").value = allWords();
     if (!report) saved("new", $("text").value);
   }
   byHand &&= solo(); // one place that the user selected stays
-  pieces = [solo() ? pieces[0] : blank()];
+  pieces = [solo() ? pieces[0] : { ...blank(), owner }];
   nth = 0;
   settings = false;
   dropRouting();
@@ -3018,7 +3034,7 @@ async function askRouter() {
   const text = $("text").value.trim(),
     g = guess(pieces[0]),
     // The answer to a question of the router is in the changed text, so the same text can go again.
-    input = { text, at: now(), into: report };
+    input = { text, at: now(), into: report, owner: theirWork() };
   if (!text || starting || receiving() || speaks("new")) return;
   if (speech?.phase === "correct") changed("new"); // it would change the text under the router
   routing = input;
@@ -3051,7 +3067,14 @@ async function startRouter(account) {
 const placeOf = (way) =>
   way.to === "new"
     ? { ...blank(), over: way.name ? { project: way.name } : {} }
-    : { ...blank(), to: way.to, task: way.task, title: way.title, asked: asksNow(way.task) };
+    : {
+        ...blank(),
+        to: way.to,
+        task: way.task,
+        title: way.title,
+        asked: asksNow(way.task),
+        owner: way.owner,
+      };
 // The answer of the router can come while the line is closed.
 function settle() {
   if (!routing || routing.done || routing.into !== report) return;
@@ -3070,6 +3093,7 @@ function settle() {
       .filter((part) => part.ways[0].to !== "question")
       .map(({ ways, n, text, at }) => ({
         ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0])),
+        owner: ways.find((way) => way.owner)?.owner || routing.owner,
         n,
         text,
         first: text,
@@ -3179,7 +3203,7 @@ async function sendAll() {
         part = group.map((q) => q.n).filter((n) => n !== undefined);
       if (p.to === "task") {
         const to = p.asked ? { do: "answer", question: p.asked } : { do: "add" };
-        return { ...to, task: p.task, text: words, named: foldersIn(words), part };
+        return { ...to, task: p.task, text: words, space: p.owner, named: foldersIn(words), part };
       }
       const g = guess(p);
       used.push(g);
@@ -3395,7 +3419,14 @@ function drawSimilar(tasks) {
                 class: "link",
                 "aria-label": `Send the text to: ${x.title}`,
                 onclick: () => {
-                  Object.assign(pieces[0], { to: "task", task: x.id, title: x.title, asked: asksNow(x.id) });
+                  const { id: task, title } = x;
+                  Object.assign(pieces[0], {
+                    to: "task",
+                    task,
+                    title,
+                    asked: asksNow(task),
+                    owner: secretOf(x),
+                  });
                   keep();
                   fill();
                   redraw();
@@ -3468,6 +3499,7 @@ if (saved("pieces")) ({ pieces, routing, byHand } = JSON.parse(saved("pieces")))
 $("text").oninput = () => {
   if (!report) saved("new", $("text").value);
   hold();
+  decideAll();
   changed("new");
   drawLine();
   picker = words = "";
@@ -3498,7 +3530,8 @@ $("new").onclose = () => {
   findSimilar("");
   changed("new");
   if (report) {
-    const { hub, text, files, begun, project, space: owner } = report,
+    const { hub, text, files, begun, project } = report,
+      owner = theirWork(),
       now = allWords();
     // An empty field does not delete the draft: "Delete" in the list does.
     if (hub && !begun && (now.trim() || attached.length) && (now !== text || `${attached}` !== `${files}`)) {

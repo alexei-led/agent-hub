@@ -185,7 +185,7 @@ class View:
                 "inputs": [
                     {
                         **dict(row),
-                        "parts": self._named(json.loads(row["parts"])),
+                        "parts": self._named(json.loads(row["parts"]), accounts),
                         "rest": json.loads(row["rest"]),
                     }
                     for row in self.store.inputs()
@@ -199,10 +199,12 @@ class View:
                 "port": self.port,
             }
 
-    def _named(self, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """A finished task is not in the state, so its title comes with the proposal."""
+    def _named(self, parts: list[dict[str, Any]], accounts: config.Config) -> list[dict[str, Any]]:
+        """A finished task is not in the state, so its title and its private account come with the proposal."""
         for way in (way for part in parts for way in part["ways"] if way["to"] == "task"):
-            way["title"] = self.store.task(way["task"])["title"]
+            task = self.store.task(way["task"])
+            way["title"] = task["title"]
+            way["owner"] = next(filter(accounts.private, (task["space"], task["account"])), "")
         return parts
 
     def listed(self, text: str = "", task: str = "") -> list[dict[str, Any]]:
@@ -800,6 +802,11 @@ def place(store: Store, accounts: config.Config, body: dict[str, Any]) -> str:
     return min({*reserved(store, accounts, body), *filter(accounts.private, names)}, default="")
 
 
+def order_of(part: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:
+    """A part can be private work also if the draft is not."""
+    return {**part, **shared, "space": shared["space"] or part.get("space") or ""}
+
+
 def send(store: Store, body: dict[str, Any]) -> int:
     """Texts for some places. They go out in some seconds, so that the user can take them back."""
     text, ticket = str(body.get("text") or ""), str(body.get("ticket") or "")
@@ -814,8 +821,8 @@ def send(store: Store, body: dict[str, Any]) -> int:
     if not parts:
         raise HubError("there is nothing to send")
     for part in parts:
-        SENDS[part["do"]][0](store, {**part, **shared})
-    owners = {place(store, accounts, {**part, **shared}) for part in parts}
+        SENDS[part["do"]][0](store, order_of(part, shared))
+    owners = {place(store, accounts, order_of(part, shared)) for part in parts}
     if shared["files"] and len(owners) > 1:
         raise HubError("the files would go to different accounts: send the texts one by one")
     order = {
@@ -839,7 +846,7 @@ def post_out(store: Store, reread: Reread, acting: AbstractContextManager[Any] |
     for number, part in enumerate(body["parts"]):
         if part["state"] in ("done", "failed"):
             continue
-        order, fault, sent = {**part, **shared}, "", 0
+        order, fault, sent = order_of(part, shared), "", 0
         if part["state"]:
             fault = "the hub stopped while it sent this: look if the agent has it"
         else:
@@ -1007,15 +1014,14 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         else:
             names, seen = body.get("files") or [], body.get("seen") or []
             number, text = int(body["draft"]), str(body["text"])
+            words = {name: body.get(name) for name in ("project", "space")}
+            space = min(reserved(store, config.load(), words), default="") if any(words.values()) else ""
             if "base" in body and not store.has_draft(number):  # a different page sent or deleted it
-                theirs = reserved(
-                    store, config.load(), {name: body.get(name) for name in ("project", "space")}
-                )
                 project = str(body.get("project") or "")
                 names = files.copies(names)
-                moved = store.add_draft(text, project, min(theirs, default=""), files=names)
+                moved = store.add_draft(text, project, space, files=names)
                 return {"moved": moved, "files": names}
-            files.drop(store.edit_draft(number, text, names, seen, body.get("base")))
+            files.drop(store.edit_draft(number, text, names, seen, body.get("base"), space))
     elif name == "listen":
         voice.ready()  # not after the user spoke
 

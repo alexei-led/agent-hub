@@ -1568,7 +1568,7 @@ def test_the_router_proposes_places_one_time(hub, store, task, routed, monkeypat
     assert (shown["id"], shown["rest"], shown["parts"][0]["ways"]) == (
         number,
         ["Also"],
-        [{"to": "task", "task": task, "title": "Fix sign-in"}],
+        [{"to": "task", "task": task, "title": "Fix sign-in", "owner": ""}],
     )
     with pytest.raises(HubError, match="not open"):
         answer(str(number), "--answer", "Again")
@@ -1676,9 +1676,16 @@ def test_autopilot_does_not_overtake_the_user(hub, store, agterm):
     store.hurry(number)
     assert post_out(store, lambda: None) and store.task(task)["question"] == question
     assert store.steer() == []  # the user said no
-    store.autopilot(task, True)
-    store.db.execute("update task set autopilot=1")
-    assert len(store.steer()) == 1
+    for by in ("router", "autopilot"):
+        store.autopilot(task, True)
+        store.db.execute("update task set autopilot=1")
+        number = store.ask_router("personal", "S20", "No, do not merge")
+        assert store.steer() == []  # the text that the router reads can be the answer
+        parts, rest = router.divide(
+            "No, do not merge", f"{'task ' + str(task) if by == 'router' else 'new'}: No"
+        )
+        store.routed(number, "S20", parts, rest, "")
+        assert len(store.steer()) == (by == "autopilot")
 
 
 def test_a_draft_goes_out_one_time_and_keeps_its_account_and_files(
@@ -1777,6 +1784,7 @@ def test_a_text_of_a_private_account_stays_there(
         {"project": mine, "also": [theirs]},
         {"draft": draft},
         {"named": [theirs]},
+        {"space": "work"},
     ):
         text = {"text": "Secret plan", **whose}
         code, reply = hub("POST", "/api/route", {**text, "account": "personal"})
@@ -1869,6 +1877,9 @@ def test_a_page_deletes_only_the_files_that_it_knew(hub, store, task, accounts, 
     assert json.loads(store.draft(draft)["files"]) == [extra]
     store.drop_draft(draft)
     assert store.add_draft("Next") != draft  # an old page must not find a new draft under this number
+    [draft] = [row["id"] for row in store.drafts() if row["text"] == "Next"]
+    assert hub("POST", "/api/draft", {"draft": draft, "text": "Next", "space": "work"})[0] == 200
+    assert store.draft(draft)["space"] == "work"  # it goes to a private task now
     code, reply = hub("POST", "/api/draft", {**order, "text": "Late words", "space": "work", "files": []})
     assert code == 200 and json.loads(reply)["moved"]
     assert ("Late words", "work") in [(row["text"], row["space"]) for row in store.drafts()]
