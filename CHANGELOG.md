@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-30)
 
 - `agent-hub new 'Fix the export'` puts a draft of a task on the page from a terminal, a script or an agent. "Drafts" in the list shows them. You read and correct a draft in the window for a new task, and only you can start it.
 - A new task can have images: drag a file to the page, push "Paste from the Mac" or `Cmd+V`, or type `agent-hub new --file screen.png`. The agent opens them.
