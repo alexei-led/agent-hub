@@ -35,7 +35,7 @@ const DAY = 8, // finished tasks of a day before "Show more"
   DAYS = 14,
   UNDO = 10, // seconds to take a drop back
   STALE = 4 * 3600; // a session without a task that is this long idle
-let state = { now: [], sessions: [], trouble: "", spaces: [] },
+let state = { now: [], drafts: [], sessions: [], trouble: "", spaces: [] },
   tag = "",
   loaded = 0, // when the server answered
   lost = false,
@@ -442,9 +442,49 @@ async function closeStale(all) {
   if (n === all.length) note(`Closed ${count(n, "session")}. You can undo this in agterm for a short time.`);
   redraw();
 }
+const shownDrafts = () => (state.drafts || []).filter(mine);
+function draftRow(d) {
+  const text = oneLine(d.text),
+    repository = d.project.split("/").pop();
+  return el(
+    "div",
+    null,
+    el(
+      "button",
+      {
+        type: "button",
+        class: "row",
+        onclick: () => compose({ hub: d.id, text: d.text, project: d.project }),
+      },
+      el("strong", null, text),
+      el("small", { class: "dim" }, ago(d.at)),
+      el(
+        "span",
+        { class: "meta" },
+        el("b", null, d.author ? `Written by ${title(d.author)}` : "Draft"),
+        repository && el("span", null, repository),
+      ),
+    ),
+    el(
+      "div",
+      { class: "acts" },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "plain bad",
+          "aria-label": `Delete draft: ${text}`,
+          onclick: (e) => e.detail > 1 || post("draft", { draft: d.id, text: "" }),
+        },
+        "Delete",
+      ),
+    ),
+  );
+}
 function openRows() {
-  const all = groups();
-  if (!state.now.length && !state.sessions.length)
+  const all = groups(),
+    texts = shownDrafts();
+  if (!state.now.length && !state.sessions.length && !texts.length)
     return [
       el(
         "div",
@@ -462,6 +502,8 @@ function openRows() {
         el("strong", null, "Nothing needs you"),
         work && el("p", { class: "dim" }, `${count(work, "task")} at work.`),
       ),
+    texts.length > 0 && heading("", "Drafts", texts.length),
+    ...texts.map(draftRow),
     ...all
       .filter(([id]) => id !== "soon")
       .flatMap((group) => {
@@ -1795,7 +1837,7 @@ $("find").onkeydown = (e) => {
 // A new task. The page guesses the fields from the text. "over" has the fields that the user changed.
 let setup = null,
   over = {},
-  report = null, // the report of a fault, which fills the window in place of the draft
+  report = null, // the report of a fault or a draft of the hub, which fills the window in place of the draft here
   picker = "",
   words = "", // in the search field of a picker
   starting = false;
@@ -2049,7 +2091,7 @@ function fill() {
     }${$("pilot").checked ? " Autopilot is on." : ""}`;
   $("start").disabled = starting || !!g.fault;
   const about = { text: g.text.trim().slice(0, 1000), project: named(g.project)?.path || "" };
-  findSimilar(report || !about.text ? "" : `/api/similar?${new URLSearchParams(about)}`);
+  findSimilar((report && !report.hub) || !about.text ? "" : `/api/similar?${new URLSearchParams(about)}`);
 }
 // The tasks that are similar to the draft. It asks when the user stops to write, and only the last request counts.
 let similar = "",
@@ -2106,7 +2148,7 @@ async function compose(found) {
   if ($("new").open) return;
   if (found) {
     report = { ...found, kept: over };
-    over = { also: [], team: false };
+    over = found.hub ? {} : { also: [], team: false };
     $("text").value = found.text;
   }
   history.pushState({ dialog: true, inside: history.state?.inside }, "");
@@ -2119,7 +2161,8 @@ async function compose(found) {
   $("text").scrollTop = found ? 0 : $("text").scrollHeight;
   try {
     setup = await (await fetch("/api/start")).json();
-    if (report) over.project ??= setup.projects.find((p) => p.path.endsWith("/agent-hub"))?.name || "";
+    if (report?.hub) over.project ??= setup.projects.find((p) => p.path === report.project)?.name;
+    else if (report) over.project ??= setup.projects.find((p) => p.path.endsWith("/agent-hub"))?.name || "";
     if (!picker) fill(); // the user writes in the search field of a list
   } catch {
     $("plan").textContent = "No connection to the hub.";
@@ -2152,6 +2195,10 @@ $("new").onclose = () => {
   picker = words = "";
   findSimilar("");
   if (report) {
+    const { hub, text, begun } = report,
+      now = $("text").value;
+    // An empty field does not delete the draft: "Delete" in the list does.
+    if (hub && !begun && now.trim() && now !== text) post("draft", { draft: hub, text: now });
     over = report.kept;
     report = null;
     $("text").value = saved("new");
@@ -2177,9 +2224,11 @@ $("new").querySelector("form").onsubmit = async (e) => {
     workers: g.workers,
     autopilot: $("pilot").checked,
     goal: found?.goal,
+    draft: found?.hub,
   });
   starting = false;
   if (!begun) return fill();
+  if (found) found.begun = true;
   saved(`launch ${g.home || ""}`, g.launch);
   if (found) {
     delete drafts[found.draft];

@@ -966,6 +966,35 @@ def test_a_task_from_the_page_reaches_the_new_agent_of_the_right_account(
     assert "only agents of the account work" in store.messages(3)[0]["text"]
 
 
+def test_a_draft_waits_on_the_page_until_the_user_starts_it(hub, store, accounts, monkeypatch, tmp_path):
+    folder = tmp_path / "local/app"
+    (folder / ".git").mkdir(parents=True)
+    monkeypatch.setattr(Config, "folders_with_code", lambda _: [folder])
+    monkeypatch.setattr(term, "ctl", lambda *_: "S30\n")
+    monkeypatch.chdir(folder)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("AGTERM_PANE_ID", raising=False)
+    for text in ("Fix billing", "Later"):
+        assert cli.run(cli.parser().parse_args(["new", text])) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "conv-1")
+    cli.run(cli.parser().parse_args(["new", "From an agent"]))
+
+    drafts = json.loads(hub("GET", "/api/state")[1])["drafts"]
+    assert [(d["text"], d["author"]) for d in drafts] == [
+        ("From an agent", "claude"),
+        ("Later", ""),
+        ("Fix billing", ""),
+    ]
+    assert (drafts[0]["project"], drafts[0]["space"]) == (str(folder), "work")
+    order = {"text": "Fix billing now", "project": str(folder), "draft": 1}
+    assert hub("POST", "/api/begin", {**order, "launch": "claude personal"})[0] == 409  # the draft stays
+    assert hub("POST", "/api/draft", {"draft": 1, "text": "Fix billing now"})[0] == 200
+    assert hub("POST", "/api/begin", {**order, "launch": "claude work"})[0] == 200
+    assert hub("POST", "/api/draft", {"draft": 2, "text": ""})[0] == 200
+    assert hub("POST", "/api/draft", {"draft": 2, "text": "Too late"})[0] == 409
+    assert [d["id"] for d in store.drafts()] == [3]
+
+
 @pytest.mark.parametrize(
     "headers",
     [

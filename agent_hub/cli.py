@@ -169,6 +169,18 @@ def rename(store: Store, agent: Agent, name: str) -> None:
     term.ctl("session", "rename", name, "--target", task["session"])
 
 
+def new(store: Store, text: str) -> int:
+    """The draft of the user or of an agent. Only a folder where the page can start a task counts as its project."""
+    accounts, folder = config.load(), config.checkout(os.getcwd())
+    known = store.agent_in(os.environ.get("AGTERM_PANE_ID", ""))
+    author = "claude" if os.environ.get("CLAUDE_CODE_SESSION_ID") else known.kind if known else ""
+    project = folder if Path(folder) in accounts.folders_with_code() else ""
+    space = accounts.owner(folder, []) or (known.account if known else "")
+    number = store.add_draft(text, project, space, author)
+    print(f"draft {number} is on the page")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog=NAME, description="A task inbox over the agents in agterm.")
     root.add_argument("--version", action="version", version=__version__)
@@ -181,6 +193,8 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument("title")
     start.add_argument("--goal", required=True, help="what this is and why, for a person who forgot it")
     start.add_argument("--ref", action="append", default=[], help="a Bead id, or an issue or PR URL")
+    new = add("new", "Put a draft of a task on the page. The user starts it there.")
+    new.add_argument("text", help="what must be done, or - for stdin")
     stage = add("stage", "Say what the work is at now.")
     stage.add_argument("stage", choices=STAGES)
     stage.add_argument("note", help="one sentence for the user")
@@ -284,6 +298,8 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "history" and args.task:
         print(show(one(args.task, store), store, True))
         return 0
+    if args.command == "new":
+        return new(store, sys.stdin.read() if args.text == "-" else args.text)
     agent = caller(store)
     if args.command == "history":
         task = store.current(agent.conversation)

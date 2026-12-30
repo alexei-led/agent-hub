@@ -107,6 +107,8 @@ When you stop to write, the window shows a maximum of three tasks with similar w
 
 The session gets a short name from the English words of your text, or from the name of the repository. Then the agent gives it a better one of 2 to 4 English words. The title of the task does not change.
 
+`agent-hub new 'Fix the export'` puts a draft on the page from a terminal, a script or an agent. `agent-hub new -` reads the text from stdin. "Drafts" in the list shows them, and also which agent wrote one. Push a draft to read and correct it in the window. Nothing starts until you push "Start".
+
 The line above "Start" says what will happen. `Cmd+Enter` starts the task. `Esc` closes the window and keeps your text: a dot on "New task" shows that there is a draft. In an open list, `Esc` closes only the list.
 
 ### A team
@@ -270,6 +272,7 @@ The agents use most commands. You use these:
 | Command | Result |
 |---|---|
 | `agent-hub open` | Opens the page. The hub runs in the agterm workspace `agent-hub` |
+| `agent-hub new 'Fix the export'` | Puts a draft of a task on the page |
 | `agent-hub name 'sign-in retry'` | Names the session of the task. The agents use it |
 | `agent-hub peers` | Lists the open tasks |
 | `agent-hub history 12` | Shows all messages of task 12 |

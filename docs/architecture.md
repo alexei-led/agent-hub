@@ -120,6 +120,10 @@ erDiagram
   TASK ||--o{ CHANGE : "has, for the strip"
   TASK ||--o{ PLACE : "left work in"
   PANE ||--o| TASK : "shows, by conversation"
+  DRAFT {
+    text text "until the user starts it"
+    text author "an agent, or empty for the user"
+  }
   TASK {
     int id
     text goal "for a user who forgot the task"

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `agent-hub new 'Fix the export'` puts a draft of a task on the page from a terminal, a script or an agent. "Drafts" in the list shows them. You read and correct a draft in the window for a new task, and only you can start it.
+
 ## 0.5.0 (2026-12-29)
 
 - The list shows what waits for you first: "Needs you", "Results to read", "Session closed", then the answers of autopilot and the tasks that run. Before, autopilot stood above your questions.

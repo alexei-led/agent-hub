@@ -108,6 +108,8 @@ the hub shows that review too.
 
 ## Other tasks
 
+- Work that you find and that does not belong to your task: `agent-hub new 'Fix the flaky export test: …'` puts a
+  draft on the page. The user decides whether it starts.
 - `agent-hub peers` lists the open tasks. Check it before heavy tests, a merge or work on shared files, and
   arrange the order with that agent directly.
 - `start` and a task from the page can name earlier tasks with similar words. Read the titles. If one is
