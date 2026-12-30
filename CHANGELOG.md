@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-30)
 
 - One line at the bottom of the page takes all: work, an answer, a question. It replaces the window for a new task. You see where each phrase goes, change its place with one push, and take all of it back for 10 seconds.
 - Agents of different tasks can write to each other (`agent-hub tell 12 'text'`) and wait for each other (`agent-hub wait --task 12`). The waiting agent wakes when the other task ends or writes. You see the messages in "History". They never count as your answer.
