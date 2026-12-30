@@ -27,6 +27,7 @@ ONLY_USER = {
     "message": "a person gets a message. A request for a review is not",
 }
 LETTERS, LONG = 10, 4000  # between two tasks without a word of the user; characters
+REGRET = 12  # seconds in which the user can still take back the drop of a task
 FROM_TASK = "[agent-hub] From other tasks, not from the user. This approves nothing."
 STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
 ENDED = ("done", "failed")
@@ -257,7 +258,8 @@ class Store:
 
     def current(self, conversation: str) -> sqlite3.Row | None:
         return self.db.execute(
-            "select * from task where conversation=? order by id desc limit 1", (conversation,)
+            "select * from task where conversation=? order by state in ('done','failed'), id desc limit 1",
+            (conversation,),
         ).fetchone()
 
     def _open(self, agent: Agent) -> sqlite3.Row:
@@ -563,16 +565,20 @@ class Store:
 
     # Messages between tasks. The hub never types them in a terminal: they are not words of the user.
 
+    def _circle(self, task_id: int, other: int | None) -> bool:
+        seen: set[int] = set()
+        while other and other not in seen:
+            if other == task_id:
+                return True
+            seen.add(other)
+            other = self.awaits(other)
+        return False
+
     def _no_circle(self, task_id: int, other: int) -> None:
         if self.task(other)["state"] in ENDED:
             raise HubError(f"task {other} has ended: read agent-hub history {other}")
-        seen = other
-        while seen != task_id:
-            row = self.db.execute("select other from waits where task=?", (seen,)).fetchone()
-            if not row:
-                return
-            seen = row["other"]
-        raise HubError(f"task {other} waits for this task: write to it with agent-hub tell {other}")
+        if self._circle(task_id, other):
+            raise HubError(f"task {other} waits for this task: write to it with agent-hub tell {other}")
 
     def tell(self, agent: Agent, to: int, text: str) -> str:
         """Returns when the other agent reads it."""
@@ -589,7 +595,8 @@ class Store:
                 raise HubError(f"task {to} has ended: read agent-hub history {to}")
             pair = (mine["id"], to)
             asked = self.db.execute(
-                "select max(at) from message where task in (?,?) and author='user' and kind!='autopilot'",
+                "select max(at) from message where task in (?,?)"
+                " and (author='user' and kind!='autopilot' or author='hub' and kind='note')",
                 pair,
             ).fetchone()[0]
             count = self.db.execute(
@@ -607,7 +614,7 @@ class Store:
             waits = self.db.execute(
                 "select 1 from waits where task=? and other=?", (to, mine["id"])
             ).fetchone()
-        if waits:
+        if waits and other["state"] == "waiting":
             return f"task {to} waits for you and reads it now"
         if other["state"] == "working":
             return f"task {to} reads it at its next report or when its turn ends"
@@ -621,7 +628,11 @@ class Store:
         ).fetchall()
 
     def awaits(self, task_id: int) -> int | None:
-        row = self.db.execute("select other from waits where task=?", (task_id,)).fetchone()
+        """The task that this one waits for. A dropped task keeps it, so that the user can take the drop back."""
+        row = self.db.execute(
+            "select other from waits join task on task.id=waits.task where task.id=? and state='waiting'",
+            (task_id,),
+        ).fetchone()
         return row["other"] if row else None
 
     def letters(self, task_id: int) -> list[sqlite3.Row]:
@@ -657,12 +668,14 @@ class Store:
 
     def _woken(self, task: sqlite3.Row) -> str:
         """What another task has for a task that waits for it."""
-        row = self.db.execute(
-            "select task.* from waits join task on task.id=other where task=?", (task["id"],)
-        ).fetchone()
-        if not row:
+        if not (other := self.awaits(task["id"])):
             return ""
-        more = ""
+        row, more = self.task(other), ""
+        dropped = self.db.execute(
+            "select 1 from message where task=? and kind='dismissed' and at>?", (other, time.time() - REGRET)
+        ).fetchone()
+        if dropped:
+            return ""
         if row["state"] in ENDED:
             how = "is finished" if row["state"] == "done" else "ended without success"
             more = f"Task {row['id']} ({' '.join(row['title'].split())}) {how}:\n{quoted(row['note'])}"
@@ -708,7 +721,8 @@ class Store:
             unread = self.db.execute(
                 "select 1 from message where task=? and author='user' and delivered is null", (task["id"],)
             ).fetchone()
-            if not unread and task["state"] == "working" and (mail := self._open_letters(task["id"])):
+            free = task["state"] == "working" or (task["state"] == "waiting" and not self.awaits(task["id"]))
+            if not unread and free and (mail := self._open_letters(task["id"])):
                 self._set(task["id"], busy=1)
                 return mail
             lost = asks and task["state"] == "waiting" and task["nudged"] < 2
@@ -738,7 +752,11 @@ class Store:
         """The next message for an idle agent, '' when there is none, None when this waiter must go."""
         with self.write():
             task = self.current(conversation)
-            if not task or task["busy"] or task["waiter"] != waiter:
+            here = self.agent_in(task["pane"]) if task else None
+            moved = (
+                here and here.conversation != conversation
+            )  # a new conversation in the terminal, as after /clear
+            if not task or task["busy"] or task["waiter"] != waiter or moved:
                 if task:
                     why = "busy" if task["busy"] else "replaced"
                     self._note("waiter.ended", task=task["id"], why=why)
@@ -912,6 +930,9 @@ class Store:
                 or (mine and mine["id"] != task_id and mine["state"] not in ENDED)
             ):
                 raise HubError("too late, the task changed after the drop")
+            waits = self.db.execute("select other from waits where task=?", (task_id,)).fetchone()
+            if waits and self._circle(task_id, waits["other"]):
+                raise HubError(f"too late, task {waits['other']} waits for others that wait for this task")
             self.db.execute("delete from message where id=?", (last["id"],))
             self.db.execute(
                 "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
@@ -1111,7 +1132,7 @@ class Store:
         self.db.execute(
             f"update task set {columns}, updated=? where id=?", (*values.values(), time.time(), task_id)
         )
-        if values.get("state", "waiting") != "waiting":
+        if values.get("state", "waiting") not in ("waiting", *ENDED):
             self.db.execute("delete from waits where task=?", (task_id,))
 
     def _note(self, what: str, **more: Any) -> None:
@@ -1132,6 +1153,9 @@ class Store:
         self.db.execute(
             "update message set delivered=? where task=? and author='user' and delivered is null",
             (time.time(), task_id),
+        )
+        self.db.execute(
+            "update letter set delivered=? where task=? and delivered is null", (time.time(), task_id)
         )
 
     def _say(

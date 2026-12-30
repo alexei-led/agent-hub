@@ -19,7 +19,7 @@ from agent_hub import __version__, brief, config, doctor, files, hooks, log, pho
 from agent_hub.install import install
 from agent_hub.microphone import microphone
 from agent_hub.server import PORT, Hub, server
-from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database
+from agent_hub.store import ONLY_USER, STAGES, Agent, HubError, Store, database, quoted
 
 NAME = "agent-hub"
 WORDS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*( [A-Za-z0-9][A-Za-z0-9-]*){1,3}")
@@ -89,7 +89,8 @@ def show(row, store: Store, full: bool) -> str:
         for m in store.messages(row["id"])
     ]
     said += [
-        (m["at"], f"task {m['sender']} to task {m['task']}", m["text"]) for m in store.letters(row["id"])
+        (m["at"], f"task {m['sender']} to task {m['task']}", "\n" + quoted(m["text"]))
+        for m in store.letters(row["id"])
     ]
     for when, who, text in sorted(said, key=lambda one: one[0]):
         lines.append(f"{time.strftime('%m-%d %H:%M', time.localtime(when))} {who}: {text}")
@@ -491,7 +492,9 @@ def run(args: argparse.Namespace) -> int:
     if task and folder:
         branch = config.git(folder, "branch", "--show-current")
         store.works_in(task["id"], config.checkout(folder), folder, branch)
-    if mail := store.mail(agent.conversation):
+    # Next to "end your turn", an answer could be lost. The hook gives it when the turn ends.
+    waits = args.command == "wait" and args.task
+    if not waits and (mail := store.mail(agent.conversation)):
         print(f"\n{mail}")
     return 0
 

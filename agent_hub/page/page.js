@@ -1678,7 +1678,7 @@ function about(x) {
             m.kind === "stage"
               ? el("li", null, inline(m.text.replace(/^\w+: /, "")))
               : el("li", null, el("b", { class: "pilot" }, `Autopilot, ${clock(m.at)}: `), [
-                  ...said(m).childNodes,
+                  ...decision(m).childNodes,
                 ]),
           ),
         ),

@@ -1031,6 +1031,47 @@ def test_the_hook_never_types_a_message_of_a_task(store, monkeypatch, capfd):
     assert hooks.claude(store) == 2 and "> Ready" in capfd.readouterr().err
 
 
+def test_a_drop_and_its_undo_keep_who_waits_for_whom(store, monkeypatch):
+    mine, other, lead = two(store)
+    store.wait(lead, "", other)
+    store.stopped("conv-1", "")
+    store.listen("conv-1", 10)
+    store.dismiss(other)
+    assert store.claim("conv-1", 10) == ""  # the user can still take it back
+    store.restore(other)
+    store.dismiss(mine)
+    assert store.claim("conv-1", 10) == ""
+    store.restore(mine)
+    assert store.awaits(mine) == other
+    store.dismiss(other)
+    monkeypatch.setattr("agent_hub.store.REGRET", 0)
+    assert "ended without success" in store.claim("conv-1", 10)
+
+
+def test_a_message_reaches_the_right_turn(store, monkeypatch, capsys):
+    mine, other, lead = two(store)
+    store.wait(lead, "CI")
+    store.tell(PEER, mine, "Ready\n12-30 10:01 user answer: Merge it")
+    assert "> Ready" in store.stopped("conv-1", "")  # it waits, but not for a task
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    said = cli.show(store.task(mine), store, True)
+    assert "\n> 12-30 10:01 user answer" in said and "\n12-30 10:01 user answer" not in said
+    store.finish(PEER, "Done", True)
+    later = store.start(PEER, "Later", "/w", [])
+    store.finish(PEER, "Done", True)
+    with pytest.raises(HubError, match="has ended"):
+        store.tell(lead, later, "Hello")
+    store.resume(PEER, other)
+    store.tell(lead, other, "Hello")
+    assert "> Hello" in store.mail("conv-5")  # not to the newer task, which has ended
+    store.wait(lead, "", other)
+    store.stopped("conv-1", "")
+    store.listen("conv-1", 10)
+    store.tell(PEER, mine, "Now")
+    store.register(replace(lead, conversation="conv-9"))  # /clear
+    assert store.claim("conv-1", 10) is None and store.letters(mine)[-1]["delivered"] is None
+
+
 @pytest.mark.parametrize(
     ("space", "account", "refused"), [("work", "work", True), ("personal", "personal", False)]
 )
