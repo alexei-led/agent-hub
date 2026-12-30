@@ -284,7 +284,7 @@ Agents can write to each other and wait for each other. You see this on the page
 - An agent gets a message at its next report or at the end of its turn. If it waits for the sender, it wakes at once.
 - A message from an agent never counts as your answer. It approves nothing and does not close an open question.
 - After 10 messages between two tasks without a word from you, the hub refuses more. Then the agent must ask you.
-- Private work stays on its account: a personal agent and a work agent do not hear of each other and cannot write to each other.
+- Private work stays on its account: an agent hears only of a task that it may read, and can write only to such a task.
 - If a task waits for a task with a closed session, the page tells you. Open that session again or drop the task.
 
 ## The end of a task

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Agents hear of each other. A new task hears of all tasks that run on this Mac, also in other projects, and they hear of it at their next `stage` or `plan`. Before, only a new task saw the tasks of the same repository. A personal agent and a work agent still do not hear of each other.
+- Agents hear of each other. A new task hears of all tasks that run on this Mac, also in other projects, and they hear of it at their next `stage` or `plan`. Before, only a new task saw the tasks of the same repository. Tasks of a private account stay on that account.
 - If you correct the router in its terminal, its new proposal replaces the old one on the page. Before, the router made a draft, and the old proposal stayed. A router that you already started gets this too.
 
 ## 0.8.0 (2026-12-30)

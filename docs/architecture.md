@@ -77,7 +77,7 @@ flowchart TD
   report[start, resume, stage, plan or name] --> open[Other open tasks that are not in heard]
   open --> check{May the two talk? Does the session run?}
   check -->|yes| say[The command prints number, title and folder] --> db[(heard)]
-  check -->|no| later[Examined again at the next report]
+  check -->|no, or agterm does not answer| later[Examined again at the next report]
 ```
 
 The hub does not push this and wakes no agent. A task that another session continues hears of all again.

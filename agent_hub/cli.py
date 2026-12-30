@@ -76,15 +76,21 @@ def talks(accounts: config.Config, agent: Agent, mine, other) -> bool:
 
 def neighbours(store: Store, agent: Agent) -> str:
     """The tasks that run beside this one. An agent hears of each one time."""
-    mine, accounts = store.current(agent.conversation), config.load()
-    if not mine or mine["state"] in ENDED:
+    mine = store.current(agent.conversation)
+    if not mine or mine["state"] in ENDED or not (unheard := store.unheard(mine["id"])):
         return ""
-    others = [row for row in store.unheard(mine["id"]) if talks(accounts, agent, mine, row)]
-    if not others:
-        return ""
-    with suppress(term.TerminalError):  # without agterm, a closed session looks as one that runs
-        running = term.sessions()
-        others = [row for row in others if row["session"] in running]
+    try:
+        accounts, running = config.load(), term.sessions()
+    except (HubError, term.TerminalError):
+        return ""  # the report is stored, so it must not fail now; the next one looks again
+    others = [
+        row
+        for row in unheard
+        if row["session"] in running
+        # After /clear, the terminal stays but its agent does not have the old task any more.
+        and (not (here := store.agent_in(row["pane"])) or here.conversation == row["conversation"])
+        and talks(accounts, agent, mine, row)
+    ]
     if not others:
         return ""
     store.heard(mine["id"], others)

@@ -1084,6 +1084,7 @@ class Store:
                 waiter=None,
             )
             self._read_all(task_id)
+            self.db.execute("delete from heard where task=?", (task_id,))
             self._say(task_id, "hub", "resumed", f"Started {command}")
             self._say(
                 task_id,
