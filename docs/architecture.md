@@ -219,7 +219,7 @@ An answer to a question with `--only-user`, or to more than one question, does n
 | `space` | The private account of a task that the user selected, or of the router that read the text |
 | `draft` | The draft from which the text comes. It has its own `space` |
 
-The page keeps the account as `owner` of each phrase. Undo, a draft and "Back to one text" keep it too. Only a new selection of the user removes it.
+The page keeps the account as `owner` of each phrase. Each phrase counts by its own words and its place. A phrase that names no repository and gets no place belongs to the account of the full text. Undo, a draft and "Back to one text" keep the account that the user selected, until the user selects a different place.
 
 ## Data
 

@@ -2407,6 +2407,7 @@ function drawPicker() {
           "aria-pressed": `${!!c.on}`,
           disabled: c.off,
           onclick: () => {
+            pieces[nth].routed = false;
             if (c.run) c.run();
             else pieces[nth].over[picker] = c.value;
             if (!many) return closePicker();
@@ -2633,7 +2634,7 @@ function drawPlaces(shown) {
     nth,
     pieces.map((p) => [
       shown && aim(p),
-      p.ways?.map((way) => aim({ ...placeOf(way), text: p.text })),
+      p.ways?.map((way) => aim({ ...placeOf(way, p.text), text: p.text })),
       !!guarded(p),
       p.to,
       moved(p),
@@ -2718,11 +2719,11 @@ function drawPlaces(shown) {
               stop && button("plain", () => answerThere(p, stop), "Open the task and answer"),
               !p.to &&
                 p.ways?.map((way) => {
-                  const to = placeOf(way); // with the question that this button names
+                  const to = placeOf(way, p.text); // with the question that this button names
                   return button(
                     "plain",
                     () => {
-                      Object.assign(p, to, { ways: null, owner: to.owner || p.owner });
+                      Object.assign(p, to, { ways: null, routed: false });
                       keep();
                       fill();
                     },
@@ -3003,9 +3004,10 @@ function theirWork() {
 }
 // The same, but only as the user selected it. The words speak for themselves, also in a part of the text.
 function selectedOwner() {
-  const owners = pieces.map((p) => p.owner);
+  const mine = pieces.filter((p) => !p.routed),
+    owners = [routing?.owner, ...mine.map((p) => p.owner)];
   if (setup) {
-    const places = pieces.flatMap((p) => [p.over.project, ...(p.over.also || [])]);
+    const places = mine.flatMap((p) => [p.over.project, ...(p.over.also || [])]);
     owners.push(secretOf(report), ...places.map((name) => secretOf(name && named(name))));
   }
   return owners.find(Boolean) || "";
@@ -3043,7 +3045,7 @@ async function askRouter() {
   const text = $("text").value.trim(),
     g = guess(pieces[0]),
     // The answer to a question of the router is in the changed text, so the same text can go again.
-    input = { text, at: now(), into: report, owner: selectedOwner() };
+    input = { text, at: now(), into: report, owner: selectedOwner(), whose: theirWork() };
   if (!text || starting || receiving() || speaks("new")) return;
   if (speech?.phase === "correct") changed("new"); // it would change the text under the router
   routing = input;
@@ -3073,17 +3075,20 @@ async function askRouter() {
 async function startRouter(account) {
   if (await post("router", { account })) note("The router starts. It is ready in some seconds.");
 }
-const placeOf = (way) =>
-  way.to === "new"
-    ? { ...blank(), over: way.name ? { project: way.name } : {} }
-    : {
-        ...blank(),
-        to: way.to,
-        task: way.task,
-        title: way.title,
-        asked: asksNow(way.task),
-        owner: way.owner,
-      };
+// Whose private work a part is. A task and a repository in its words say it. A part that names nothing belongs to the
+// account of the full text if it is new work without a place, and else to the account that the user selected.
+const ownerOf = (way, text) => {
+  if (way.owner || mentioned(text).length) return way.owner || "";
+  return (way.to === "new" && !way.name ? routing?.whose : routing?.owner) || "";
+};
+const placeOf = (way, text) => ({
+  ...blank(),
+  ...(way.to === "new"
+    ? { over: way.name ? { project: way.name } : {} }
+    : { to: way.to, task: way.task, title: way.title, asked: asksNow(way.task) }),
+  owner: ownerOf(way, text),
+  routed: true, // until the user selects a place
+});
 // The answer of the router can come while the line is closed.
 function settle() {
   if (!routing || routing.done || routing.into !== report) return;
@@ -3092,6 +3097,7 @@ function settle() {
     routing.late ||= now() - routing.at > 60;
     return;
   }
+  if (!setup) return; // the places need the repositories
   if ($("text").value.trim() !== routing.text) {
     routing = null; // the answer is about words that changed
     return keep();
@@ -3101,8 +3107,7 @@ function settle() {
       .map((part, n) => ({ ...part, n }))
       .filter((part) => part.ways[0].to !== "question")
       .map(({ ways, n, text, at }) => ({
-        ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0])),
-        owner: (ways.length === 1 && ways[0].owner) || routing.owner,
+        ...(ways.length > 1 ? { ...blank(), to: "", ways } : placeOf(ways[0], text)),
         n,
         text,
         first: text,
