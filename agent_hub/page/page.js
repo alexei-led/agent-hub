@@ -801,10 +801,11 @@ const option = (n, text, why, run, { primary, pressed, recommended } = {}) =>
     el("strong", null, text, recommended && el("em", null, "Recommended")),
     why && el("small", null, inline(why)),
   );
+// A page on an iPhone or a second Mac comes through a different port.
+const onMac = () => `${state.port}` === location.port;
 // The microphone. The hub records on its Mac, so there is one recording at a time: speech.
 // phase: wait, record, text (from the sound), correct (by Claude), done.
 let speech = null;
-const canSpeak = () => `${state.port}` === location.port; // a page on an iPhone has a different port
 const speaks = (into) => speech?.into === into && ["wait", "record", "text"].includes(speech.phase);
 const fieldOf = (into) =>
   into === "new" ? $("text") : document.querySelector(`[data-draft="${CSS.escape(into)}"]`);
@@ -865,7 +866,7 @@ function voiceBar(node, into, x) {
   const mine = speech?.into === into ? speech : null,
     on = mine?.phase === "record";
   // A report of a fault has no draft in the hub that could keep the recording.
-  node.hidden = !canSpeak() || (into === "new" && !!report && !report.hub);
+  node.hidden = !onMac() || (into === "new" && !!report && !report.hub);
   node.classList.toggle("active", !!mine);
   node.replaceChildren(
     el(
@@ -1083,7 +1084,12 @@ function write(x, placeholder, i = 0, take = null) {
     el("button", { class: "plain send" }, take ? "Use" : "Send"),
   );
 }
-const show = (x) => post("select", { session: x.session });
+// The hub can select a session only on its Mac. agterm on an iPhone does not follow, and takes no links.
+async function reveal({ session }) {
+  const opened = await post("select", { session });
+  if (opened && !onMac())
+    note(`It is open on the Mac. Here, go back to the list of agterm and open “${opened.name}”.`, 12000);
+}
 const goOn = (x) => finish(x, "continue", "A new session starts.");
 const track = (x) =>
   once(
@@ -1404,9 +1410,15 @@ function mainCard(x) {
             el("p", null, "It can be a permission, a login or the question if you trust the folder."),
       options(
         inTerminal(x) || !(x.id || x.agent)
-          ? option(1, "Show terminal", "Answer there. The hub does not approve permissions.", () => show(x), {
-              primary: true,
-            })
+          ? option(
+              1,
+              "Show terminal",
+              "Answer there. The hub does not approve permissions.",
+              () => reveal(x),
+              {
+                primary: true,
+              },
+            )
           : askHere(x, 1),
       ),
       write(x, "Or write your own answer"),
@@ -1418,7 +1430,7 @@ function mainCard(x) {
       head,
       h2(x.review),
       el("p", null, "The agent opened a review."),
-      options(option(1, "Show review", "It opens in the terminal.", () => show(x), { primary: true })),
+      options(option(1, "Show review", "It opens in the terminal.", () => reveal(x), { primary: true })),
     );
   if (x.needs === "silent") {
     const last = x.messages.findLast((m) => m.kind === "quiet");
@@ -1517,7 +1529,7 @@ function header(x) {
     el(
       "div",
       { class: "bar" },
-      x.open && button("plain", () => show(x), "Show terminal ", kbd("o")),
+      x.open && button("plain", () => reveal(x), "Show terminal ", kbd("o")),
       open &&
         el(
           "button",
@@ -1875,13 +1887,13 @@ function tick() {
     bar.style.width = `${Math.min(100, Math.max(0, (bar.dataset.end - now()) * 10))}%`;
 }
 // A popover is also above an open dialog.
-function note(text) {
+function note(text, time = 5000) {
   const box = $("note");
   if (box.matches(":popover-open")) box.hidePopover();
   box.textContent = text;
   box.showPopover();
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), 5000);
+  noteTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), time);
 }
 async function post(name, data) {
   try {
@@ -2499,7 +2511,7 @@ function drawAdvice(g = setup && guess()) {
     late = mine && !answer && now() - mine.at > 60,
     say = (words) => el("span", { class: "say" }, words),
     again = (name) => button("plain", askRouter, name),
-    show = button("link", () => post("select", { session }), "Show the router");
+    show = button("link", () => reveal({ session }), "Show the router");
   const parts =
     why === "off"
       ? [say("The router does not run."), button("plain", () => startRouter(account), "Start the router")]
@@ -2855,10 +2867,10 @@ addEventListener("keydown", (e) => {
   else if (e.key === "r") document.querySelector(".current [data-say], [data-say]")?.focus();
   else if (e.key === "e" && x?.needs === "question" && x.reachable && !sent) explain(x);
   else if (e.key === "a" && x?.id && !ended(x)) pilot(x);
-  else if (e.key === "o" && x?.open) show(x);
+  else if (e.key === "o" && x?.open) reveal(x);
   else if (e.key === "/") $("find").focus();
   else if (e.key === "n") compose();
-  else if (e.key === "m" && canSpeak()) speakNew();
+  else if (e.key === "m" && onMac()) speakNew();
   else if (e.key === "?") $("help").showModal();
   else if (e.key === "d") turn(tab === "now" ? "done" : "now");
   else if (e.key === "Escape" && find) clearFind();

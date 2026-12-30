@@ -765,7 +765,9 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
     if name == "report":
         return doctor.ask_for_fix(int(body["task"]), str(body["expected"]), port)
     if name == "select":
-        term.ctl("session", "select", "--target", str(body["session"]))
+        session = str(body["session"])
+        term.ctl("session", "select", "--target", session)
+        return {"name": term.sessions().get(session, {}).get("name", "")}
     elif name == "begin":
         task = begin(store, body, reread)
         used(store, body)
