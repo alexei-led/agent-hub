@@ -93,7 +93,7 @@ export default function agentHub(pi: ExtensionAPI): void {
     if (ctx.mode !== "tui" || process.env.AGTERM_ENABLED !== "1") return;
     conversation = ctx.sessionManager.getSessionId();
     model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
-    await hub("start");
+    await hub("start", JSON.stringify({ file: ctx.sessionManager.getSessionFile() ?? "" }));
     void listen();
   });
 
@@ -115,12 +115,24 @@ export default function agentHub(pi: ExtensionAPI): void {
       .flatMap((entry) =>
         entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
       );
-    const text = (said.at(-1)?.content ?? [])
-      .map((part) => (part.type === "text" ? part.text : ""))
-      .join("\n");
+    const end = said.at(-1);
+    const text = (end?.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("\n");
     // The router also writes messages of its own.
-    const used = said.findLast((message) => message.provider !== "router")?.model ?? "";
-    if (!deliver(await hub("stop", JSON.stringify({ text, model: used })))) void listen();
+    const real = said.filter((message) => message.provider !== "router");
+    const turns = real.map((message) => ({
+      at: message.timestamp,
+      model: message.model,
+      output: message.usage.output,
+      cost: message.usage.cost.total,
+    }));
+    const report = {
+      text,
+      turns,
+      model: real.at(-1)?.model ?? "",
+      file: ctx.sessionManager.getSessionFile() ?? "",
+      error: end?.stopReason === "error" ? end.errorMessage || "The provider gave an error" : "",
+    };
+    if (!deliver(await hub("stop", JSON.stringify(report)))) void listen();
   });
 
   pi.on("session_shutdown", async () => {

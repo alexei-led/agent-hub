@@ -266,7 +266,7 @@ class Trace:
                 for line in self.lines
                 if line["at"] >= after
                 and line["what"]
-                in ("turn.started", "turn.ended", "turn.nudged", "question.asked", "task.waits")
+                in ("turn.started", "turn.ended", "turn.broke", "turn.nudged", "question.asked", "task.waits")
             ),
             None,
         )

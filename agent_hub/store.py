@@ -9,7 +9,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +28,7 @@ ONLY_USER = {
 }
 LETTERS, LONG = 10, 4000  # between two tasks without a word of the user; characters
 READS = 60  # seconds that the page waits for the router
+AGAIN = 300  # seconds: an error of the same agent after a retry is not a new one
 REGRET = 12  # seconds in which the user can still take back the drop of a task
 FROM_TASK = "[agent-hub] From other tasks, not from the user. This approves nothing."
 STAGES = ("analyzing", "planning", "implementing", "reviewing", "finalizing")
@@ -49,6 +50,7 @@ MOVE = (
     "task {id} says that it waits for something else, and its page has no answers to select. If the user must "
     "decide, ask the same with agent-hub need, then stop. If not, stop."
 )
+GO_ON = "The limit of your provider is over. Continue with the step where you stopped."
 SCHEMA = """
 create table if not exists pane(
   pane text primary key, session text not null, kind text not null, conversation text not null,
@@ -91,6 +93,17 @@ create table if not exists waits(
 create table if not exists heard(
   task integer not null references task(id), other integer not null references task(id),
   primary key(task, other));
+create table if not exists fault(
+  id integer primary key, task integer not null references task(id), at real not null, said real not null,
+  why text not null, text text not null, agent text not null, account text not null, router text not null, ended real, again real);
+create table if not exists turn(
+  task integer not null references task(id), day text not null, agent text not null, account text not null,
+  router text not null, model text not null, output integer not null, cost real not null, at real not null,
+  primary key(task, day, agent, account, router, model));
+create table if not exists reading(
+  file text primary key, conversation text not null, place integer not null default 0, last text not null default '');
+create index if not exists reading_conversation on reading(conversation);
+create index if not exists fault_task on fault(task, id);
 create index if not exists letter_task on letter(task, delivered);
 create index if not exists change_task on change(task, at);
 create index if not exists message_task on message(task, id);
@@ -888,6 +901,8 @@ class Store:
                 return
             self._note("turn.started", task=task["id"], why=source)
             self._set(task["id"], busy=1, nudged=0)
+            if self.fault(task["id"]):
+                self._set(task["id"], state="working")
             if task["question"] and source == "user" and asked in (None, task["question"]):
                 self._note("answer.given", task=task["id"], q=task["question"], why="terminal")
                 self._set(task["id"], state="working", question=None)
@@ -908,6 +923,9 @@ class Store:
             task = self.current(conversation)
             if not task:
                 return None
+            if self.fault(task["id"]):  # a turn that no prompt started, and that went well
+                self._set(task["id"], state="working")
+                task = self.task(task["id"])
             unread = self.db.execute(
                 "select 1 from message where task=? and author='user' and delivered is null", (task["id"],)
             ).fetchone()
@@ -929,6 +947,132 @@ class Store:
             self._set(task["id"], busy=0, state="quiet")
             self._say(task["id"], "agent", "quiet", last_words or "The agent stopped and said nothing.")
             return None
+
+    def broke(self, conversation: str, why: str, text: str) -> None:
+        """A turn ended with an error of the provider. An open question stays: it still needs its answer."""
+        with self.write():
+            task = self.current(conversation)
+            if not task or task["state"] in ENDED:
+                return
+            self._note("turn.broke", task=task["id"], why=why)
+            self._set(task["id"], busy=0, **({} if task["question"] else {"state": "quiet"}))
+            if task["question"]:
+                return
+            # A retry that fails again is the same stop.
+            last = self.db.execute(
+                "select * from fault where task=? order by id desc limit 1", (task["id"],)
+            ).fetchone()
+            now = time.time()
+            same = last and (last["why"], last["agent"], last["account"], last["router"]) == (
+                why,
+                task["kind"],
+                task["account"],
+                task["router"],
+            )
+            if same and (last["ended"] is None or now - last["ended"] < AGAIN):
+                self.db.execute(
+                    "update fault set ended=null, again=null, text=?, said=? where id=?",
+                    (text, now, last["id"]),
+                )
+            else:
+                self.db.execute(
+                    "insert into fault(task,at,said,why,text,agent,account,router) values(?,?,?,?,?,?,?,?)",
+                    (task["id"], now, now, why, text, task["kind"], task["account"], task["router"]),
+                )
+                self._say(task["id"], "agent", "quiet", text)
+
+    def fault(self, task_id: int) -> sqlite3.Row | None:
+        """The error that this task stands at now."""
+        return self.db.execute(
+            "select * from fault where task=? and ended is null order by id desc limit 1", (task_id,)
+        ).fetchone()
+
+    def later(self, task_id: int, at: float) -> None:
+        """The same agent continues at this time, because the user wants to wait for the end of a limit. 0: not."""
+        with self.write():
+            if not self.fault(task_id):
+                raise HubError("the agent does not stand at an error now")
+            self._note("limit.awaited", task=task_id, why="on" if at else "off")
+            self.db.execute("update fault set again=? where task=? and ended is null", (at or None, task_id))
+
+    def wake(self, sessions: Container[str]) -> list[str]:
+        """Continues the tasks whose limit is over. Returns their titles. The sessions are those that are open."""
+        rows = self.db.execute(
+            "select task.id, task.title, task.session from fault join task on task.id=fault.task"
+            " where fault.ended is null and fault.again<=?",
+            (time.time(),),
+        ).fetchall()
+        for row in rows:
+            if row["session"] in sessions:
+                self.answer(row["id"], None, GO_ON)
+            else:
+                self.later(row["id"], 0)  # nobody is there to continue, so the user must select again
+        return [row["title"] for row in rows if row["session"] in sessions]
+
+    def reading(self, file: str, conversation: str) -> sqlite3.Row:
+        """How far the hub read a transcript."""
+        with self.write():
+            self.db.execute(
+                "insert or ignore into reading(file, conversation) values(?,?)", (file, conversation)
+            )
+        return self.db.execute("select * from reading where file=?", (file,)).fetchone()
+
+    def transcripts(self, conversation: str) -> list[str]:
+        rows = self.db.execute("select file from reading where conversation=?", (conversation,))
+        return [row["file"] for row in rows]
+
+    def count(
+        self, was: sqlite3.Row, place: int, last: str, turns: list[tuple[float, str, int, float]]
+    ) -> None:
+        """Adds what the agent wrote: for each message its time, model, output tokens and cost."""
+        with self.write():
+            moved = self.db.execute(
+                "update reading set place=?, last=? where file=? and place=?",
+                (place, last, was["file"], was["place"]),
+            )
+            task = self.current(was["conversation"])
+            if not task or not moved.rowcount:  # another hook was faster
+                return
+            for at, model, output, cost in turns:
+                if at < task["created"]:
+                    continue
+                self.db.execute(
+                    "insert into turn values(?,?,?,?,?,?,?,?,?) on conflict do update set"
+                    " output=output+excluded.output, cost=cost+excluded.cost, at=max(at, excluded.at)",
+                    (
+                        task["id"],
+                        time.strftime("%Y-%m-%d", time.localtime(at)),
+                        task["kind"],
+                        task["account"],
+                        task["router"],
+                        model,
+                        output,
+                        cost,
+                        at,
+                    ),
+                )
+
+    def turns(self, since: float, space: str = "") -> list[sqlite3.Row]:
+        return self.db.execute(
+            "select turn.* from turn join task on task.id=turn.task"
+            " where turn.at>=?1 and (?2='' or task.space in (?2,''))",
+            (since, space),
+        ).fetchall()
+
+    def faults(self, since: float, space: str = "") -> list[sqlite3.Row]:
+        """The errors that stood at some time after this one, the oldest first."""
+        return self.db.execute(
+            "select fault.* from fault join task on task.id=fault.task"
+            " where coalesce(fault.ended, 1e12)>=?1 and (?2='' or task.space in (?2,'')) order by fault.id",
+            (since, space),
+        ).fetchall()
+
+    def spent(self, task_id: int) -> tuple[int, float]:
+        """The output tokens of a task, and its cost if the agent reports one."""
+        row = self.db.execute(
+            "select coalesce(sum(output), 0), coalesce(sum(cost), 0) from turn where task=?", (task_id,)
+        ).fetchone()
+        return row[0], row[1]
 
     def listen(self, conversation: str, waiter: int) -> bool:
         with self.write():
@@ -1067,11 +1211,23 @@ class Store:
             self.task(task_id)
             self._set(task_id, seen=1)
 
-    def continued(self, task_id: int, session: str, command: str) -> None:
-        """A new session starts an agent that knows nothing yet: its first message sends it to the task."""
+    def continued(
+        self,
+        task_id: int,
+        session: str,
+        command: str,
+        agent: tuple[str, str, str] | None = None,
+        more: str = "",
+    ) -> None:
+        """A new session starts an agent that knows nothing yet: its first message sends it to the task.
+
+        agent: the kind, the account and the router of an agent that replaces the one before.
+        """
         with self.write():
             self._drop_question(self.task(task_id), "continue")
-            self._note("task.continued", task=task_id)
+            self._note("task.replaced" if agent else "task.continued", task=task_id)
+            if agent:
+                self._set(task_id, kind=agent[0], account=agent[1], router=agent[2], model="")
             self._set(
                 task_id,
                 state="working",
@@ -1090,7 +1246,7 @@ class Store:
                 task_id,
                 "user",
                 "resumed",
-                f"Continue this task. Run agent-hub resume {task_id} first and read what was said.",
+                f"Continue this task. Run agent-hub resume {task_id} first and read what was said." + more,
             )
             self._arrived(session)
 
@@ -1126,6 +1282,7 @@ class Store:
             if waits and self._circle(task_id, waits["other"]):
                 raise HubError(f"too late, task {waits['other']} waits for others that wait for this task")
             self.db.execute("delete from message where id=?", (last["id"],))
+            dropped = self.changes(task_id)[-1]["at"]
             self.db.execute(
                 "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
             )
@@ -1139,6 +1296,8 @@ class Store:
                 note = note.partition(": ")[2]
             self._note("task.restored", task=task_id)
             self._set(task_id, state=state, question=asked if state == "asking" else None, note=note, seen=0)
+            if state == "quiet":  # the drop ended the error of the provider too
+                self.db.execute("update fault set ended=null where task=? and ended>=?", (task_id, dropped))
             # The time of autopilot starts again, as after undo().
             self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
             if not task["conversation"]:
@@ -1159,9 +1318,10 @@ class Store:
         return bool(last and last["kind"] == "unfinished")
 
     def works_in(self, task_id: int, checkout: str, folder: str, branch: str) -> None:
+        """The newest place is the one that the task used last."""
         with self.write():
             self.db.execute(
-                "insert or ignore into place(task,checkout,folder,branch) values(?,?,?,?)",
+                "insert or replace into place(task,checkout,folder,branch) values(?,?,?,?)",
                 (task_id, checkout, folder, branch),
             )
 
@@ -1324,6 +1484,8 @@ class Store:
         self.db.execute(
             f"update task set {columns}, updated=? where id=?", (*values.values(), time.time(), task_id)
         )
+        if values.get("state", "quiet") != "quiet":
+            self.db.execute("update fault set ended=? where task=? and ended is null", (time.time(), task_id))
         if values.get("state", "waiting") not in ("waiting", *ENDED):
             self.db.execute("delete from waits where task=?", (task_id,))
 

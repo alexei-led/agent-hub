@@ -21,6 +21,9 @@ DEFAULT = "personal"
 # The folder that tells one account of an agent from another.
 FOLDER = {"claude": "CLAUDE_CONFIG_DIR", "pi": "PI_CODING_AGENT_SESSION_DIR"}
 
+# The name ends up in a shell command.
+MODEL = re.compile(r"\w[\w./:@-]*")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -99,10 +102,31 @@ class Config:
         base = f"{kind} {account}"
         if router and f"{base} {router}" in self.launch:
             return self.launch[f"{base} {router}"]
-        # The name ends up in a shell command.
-        if f"{base} *" in self.launch and re.fullmatch(r"[\w./:@-]+", router):
+        if f"{base} *" in self.launch and MODEL.fullmatch(router):
             return self.launch[f"{base} *"].replace("*", router)
         return self.launch.get(base)
+
+    def key(self, kind: str, account: str, router: str) -> str:
+        """The line of launch that started this agent, or the line that its name would have."""
+        base = f"{kind} {account}"
+        named = f"{base} {router}"
+        return named if router and (named in self.launch or f"{base} *" in self.launch) else base
+
+    def setup(self, launch: str, model: str) -> tuple[tuple[str, str, str], str]:
+        """The agent and its command for a line of launch, or for that line with a model that the user typed."""
+        kind, account, router = [*launch.split(" ", 2), "", ""][:3]
+        base = self.launcher(kind, account, router)
+        if not base or self.key(kind, account, router) != launch:
+            raise HubError(f"config.json has no launch command '{launch}'")
+        if not model:
+            return (kind, account, router), base
+        if not MODEL.fullmatch(model):
+            raise HubError(f"'{model}' is not the name of a model")
+        # For Pi, the model is the router: a line for it takes the place of this one.
+        named = self.launcher(kind, account, model) if kind == "pi" or not router else base
+        if named and named not in (base, self.launcher(kind, account, "")):
+            return (kind, account, model), named
+        return (kind, account, model if kind == "pi" else router), f"{base} --model {model}"
 
 
 def ask_git(project: str, *args: str) -> str | None:

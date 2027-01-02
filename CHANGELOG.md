@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (2027-01-02)
+
+- A task whose agent is out of limit no longer hangs without a word. It goes to the top of "Needs you" as "Out of limit", with the error and the agents that can continue it. Select one, or type an agent, a provider or a model, also one that the hub does not know. If the error says when the limit ends, "Wait" lets the same agent continue then. The same card shows if an agent cannot sign in or its provider has an error. After the update, type `agent-hub install` one time, and `/reload` in Pi.
+- You can replace the agent of each open task at any time: push its name below the title, or the key `s`. The new agent gets the goal, the plan, your decisions and your words, and works in the same folder.
+- If a working agent writes nothing for 20 minutes, the page says "Quiet for 20 min" and offers to replace it. The hub never replaces an agent by itself.
+- More places take your words. `1, but keep it small` selects an answer and adds to it, and the page shows what it sends. You can also add words to all the answers of a question with some decisions.
+- After your answer, the next task that waits for you opens. "Undo" stays in sight and brings you back.
+- "Numbers", or the key `w`, shows the last 7 days: finished tasks, merged pull requests, your usual answer time, the time that limits cost you, and for each agent its tasks, output tokens and stops. Each task shows its output tokens too. Limits count from this version.
+
 ## 0.9.0 (2026-12-30)
 
 - Agents hear of each other. A new task hears of all tasks that run on this Mac, also in other projects, and they hear of it at their next `stage` or `plan`. Before, only a new task saw the tasks of the same repository. Tasks of a private account stay on that account.

@@ -32,7 +32,7 @@ To update, type:
 brew upgrade agent-hub
 ```
 
-The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from a version before 0.6, also type `agent-hub install` and `agent-hub open`.
+The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from a version before 0.10, also type `agent-hub install`. From a version before 0.6, also type `agent-hub open`.
 
 ## What it does
 
@@ -54,6 +54,8 @@ flowchart LR
 - One task has one lead agent. Its workers speak to the lead, not to you.
 - The page also shows sessions without a task. You can track them without a new start.
 - agterm shows a notification when a task starts to wait for you.
+- If an agent is [out of limit](docs/guide.md#an-agent-is-out-of-limit), the page says so. A different agent, provider or model continues the task with one push.
+- [Numbers](docs/guide.md#numbers) shows the week: finished tasks, your answer time, tokens, and the time that limits cost you.
 - You can close a session and continue its task later. The new agent uses the same account and router profile.
 - You can add images and voice notes to a text, also [from an iPhone](docs/guide.md#voice-notes-and-images-from-an-iphone). Speech becomes text on your Mac.
 - [Push the microphone](docs/guide.md#speak) and speak a task or an answer. Claude removes "um" and corrects names. You see the text before it goes to a task.

@@ -44,6 +44,8 @@ let state = {
     sessions: [],
     trouble: "",
     spaces: [],
+    setups: [], // the agents that can continue a task
+    private: [], // the accounts whose work no other account gets
     port: 0,
   },
   tag = "",
@@ -63,6 +65,10 @@ let chosen = location.hash.slice(1),
   shown = null,
   sent = null,
   dropping = "", // the task that the second click drops
+  swapping = "", // the task for which the user selects a different agent
+  seeks = { words: "", at: 0 }, // what the user typed there, and the selected line
+  figures = null, // the numbers of the last days
+  counted = { at: 0, space: "" },
   wrong = "", // the task for which the user writes what they expected
   picks = {},
   current = 0, // the decision that the keys select in
@@ -90,6 +96,7 @@ const span = (s) => {
         : `${Math.floor(m / 1440)} d`;
 };
 const now = () => Date.now() / 1000;
+const when = (at) => (at - now() > 72000 ? `${day(at)}, ${clock(at)}` : clock(at));
 const day = (at) => new Date(at * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 const ago = (at) => (at ? span(now() - at) : "");
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -113,6 +120,14 @@ const who = (x) =>
     : x.agent
       ? title(x.agent)
       : "";
+// The line of config.json that starts an agent, as a name.
+const agentName = (launch) => {
+  const [kind, account, router] = launch.split(" ");
+  return launch && `${title(kind)} ${account}${router ? ` · ${router.replace("router/", "")}` : ""}`;
+};
+const FAULT = { limit: "Out of limit", signin: "Signed out", provider: "Provider error" };
+// The user said that the same agent goes on after the end of the limit.
+const later = (x) => (x.id && !x.needs && x.fault?.again) || 0;
 const where = (x) => [x.repos.join(", "), who(x)].filter(Boolean).join(" · ");
 const dropped = (x) => x.note === "You dropped this task.";
 // Autopilot gave the last answer, and the agent works with it.
@@ -152,11 +167,14 @@ function kind(x) {
         ? "Permission"
         : "Terminal";
   if (x.needs === "review") return "Review";
+  if (x.needs === "fault") return FAULT[x.fault.why];
   if (ended(x)) return dropped(x) ? "Dropped" : x.state === "failed" ? "Failed" : x.needs ? "Result" : "Done";
   if (looksFinished(x)) return "Looks finished";
   if (x.needs) return x.needs === "closed" ? "Session closed" : "Stopped";
   if (decided(x)) return "Autopilot answered";
+  if (later(x)) return "Waits for the limit";
   if (x.state === "waiting") return "Waiting";
+  if (x.quiet) return `Quiet for ${ago(x.quiet)}`;
   return x.id || x.busy ? "Working" : "Idle";
 }
 
@@ -176,15 +194,23 @@ function groups() {
   const all = [...state.now, ...state.sessions].filter(mine),
     oldest = (a, b) => a.since - b.since,
     newest = (a, b) => b.since - a.since,
+    stands = (x) => x.needs === "fault",
+    rests = (x) => x.state === "waiting" || later(x) > 0,
     quiet = all.filter((x) => x.id && !x.needs && !fresh(x));
   return [
     ["soon", "Autopilot", all.filter((x) => x.pick)],
-    ["call", "Needs you", all.filter((x) => urgent(x) && x.needs !== "result").sort(oldest)],
+    [
+      "call",
+      "Needs you",
+      all
+        .filter((x) => urgent(x) && x.needs !== "result")
+        .sort((a, b) => stands(b) - stands(a) || oldest(a, b)),
+    ],
     ["results", "Results to read", all.filter((x) => x.needs === "result").sort(oldest)],
     ["closed", "Session closed", all.filter((x) => x.needs === "closed").sort(newest)],
     ["pilot", "Autopilot decided", all.filter(fresh).sort((a, b) => decided(b).at - decided(a).at)],
-    ["work", "At work", byPlace(quiet.filter((x) => x.state !== "waiting"))],
-    ["waits", "Waiting", byPlace(quiet.filter((x) => x.state === "waiting"))],
+    ["work", "At work", byPlace(quiet.filter((x) => !rests(x)))],
+    ["waits", "Waiting", byPlace(quiet.filter(rests))],
     ["bare", "No task", all.filter((x) => !x.id && !x.needs).sort(oldest)],
   ].filter((group) => group[2].length);
 }
@@ -343,6 +369,8 @@ function line(x) {
   if (x.needs === "terminal") return screenQuestion(x) || "The agent stopped and waits for you";
   if (x.needs === "review") return x.review;
   if (looksFinished(x)) return oneLine(x.finished[0]);
+  if (x.needs === "fault") return "The agent stopped. Select who continues";
+  if (later(x)) return `Continues at ${when(later(x))}`;
   if (x.needs === "silent") return "The agent stopped and gave no reason";
   if (x.needs === "closed") return "The session closed before the task was finished";
   return (
@@ -365,7 +393,22 @@ function row(x, compact) {
     el(
       "span",
       { class: "meta" },
-      el("b", { class: auto ? "pilot" : urgent(x) ? "call" : looksFinished(x) ? "good" : "" }, kind(x)),
+      el(
+        "b",
+        {
+          class:
+            x.needs === "fault"
+              ? "halt"
+              : auto
+                ? "pilot"
+                : urgent(x) || x.quiet
+                  ? "call"
+                  : looksFinished(x)
+                    ? "good"
+                    : "",
+        },
+        kind(x),
+      ),
       x.needs === "question" && !x.open && !state.trouble && el("span", null, "Session closed"),
       x.autopilot > 0 && !ended(x) && !auto && el("span", { class: "on" }, "Autopilot on"),
       el("span", null, where(x)),
@@ -689,14 +732,30 @@ function drawList() {
     [
       ["now", "Open"],
       ["done", "Done"],
+      ["numbers", "Numbers"],
     ],
-    find ? "" : tab,
-    turn,
+    find ? "" : chosen === "numbers" ? "numbers" : tab,
+    (to) => (to === "numbers" ? open("numbers") : turn(to)),
   );
   $("list").replaceChildren(
     ...(find ? foundRows() : tab === "done" ? doneRows() : openRows()).flat().filter(Boolean),
   );
   drawBar();
+  const today = figures?.days.at(-1);
+  $("pulse").hidden = !today;
+  if (today)
+    $("pulse").replaceChildren(
+      el(
+        "span",
+        null,
+        "Today ",
+        el("b", null, `${today.done}`),
+        " done · ",
+        el("b", null, `${today.merged}`),
+        " merged",
+      ),
+      (figures.limits > 0 && el("span", null, `${span(figures.lost)} lost to limits this week`)) || "",
+    );
   const on = state.now.filter((x) => x.autopilot && !ended(x)).length;
   $("version").textContent =
     `${on ? `Autopilot on in ${count(on, "task")} · ` : ""}agent-hub ${state.version || ""}`;
@@ -771,7 +830,9 @@ const NAMES = {
   past: "waited for you",
   waiting: "waits for someone else",
   quiet: "silent",
+  fault: "stopped by the provider",
 };
+const stopped = (x, from, to) => (x.stops || []).some((stop) => stop.at < to && (stop.ended || now()) > from);
 function strip(x) {
   const end = now(),
     from = Math.max(end - 12 * 3600, Math.min(x.created, end - 1800)),
@@ -782,7 +843,8 @@ function strip(x) {
       begin = Math.max(c.at, from);
     const state =
         last && x.needs === "closed" ? "quiet" : last && x.needs === "terminal" ? "asking" : c.state,
-      kind = state === "asking" && !last ? "past" : state;
+      kind =
+        state === "asking" && !last ? "past" : state === "quiet" && stopped(x, c.at, to) ? "fault" : state;
     if (to <= from || !NAMES[kind]) return null;
     sum[kind] = (sum[kind] || 0) + to - begin;
     const bar = el("i", {
@@ -1083,9 +1145,11 @@ function marked(said, clean, at) {
 }
 const canWrite = (x) =>
   x.id ? (x.reachable && !x.dialog) || (!x.open && x.launch) : x.agent && !x.busy && !x.dialog;
-function write(x, placeholder, i = 0, take = null) {
+// says: what goes out for the text in the field.
+function write(x, placeholder, i = 0, take = null, says = null) {
   if (!canWrite(x)) return null;
-  const draft = `${key(x)}/${i}`;
+  const draft = `${key(x)}/${i}`,
+    hint = says && el("p", { class: "after", role: "status" }, says(drafts[draft] || ""));
   const field = el(
     "textarea",
     {
@@ -1099,6 +1163,7 @@ function write(x, placeholder, i = 0, take = null) {
         saved("drafts", JSON.stringify(drafts));
         changed(draft);
         decide(x);
+        hint?.replaceChildren(...says(field.value));
       },
       onkeydown: (e) => {
         if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -1119,13 +1184,14 @@ function write(x, placeholder, i = 0, take = null) {
   voice.task = x;
   voiceBar(voice, draft, x);
   ink(inked);
-  return el(
+  const form = el(
     "form",
     { class: "own", onsubmit: send },
     inked,
     voice,
-    el("button", { class: "plain send" }, take ? "Use" : "Send"),
+    el("button", { class: "plain send" }, take && x.question?.decisions.length > 1 ? "Use" : "Send"),
   );
+  return hint ? el("div", { class: "says" }, form, hint) : form;
 }
 // The hub can select a session only on its Mac. agterm on an iPhone does not follow, and takes no links.
 async function reveal({ session }) {
@@ -1258,9 +1324,21 @@ function questionCard(x, head) {
             }),
           ),
         ),
-        write(x, "Or write your own answer", i, many ? (text) => take(i, text.trim()) : null),
+        write(
+          x,
+          d.options.length ? "Your own answer, or “1, but …”" : "Your own answer",
+          i,
+          (text) => take(i, own(d, text).join(", ")),
+          (text) => {
+            const [chose, words] = own(d, text);
+            return words === undefined
+              ? []
+              : ["Sends: ", el("b", null, chose), words && ` and your words “${words}”`].filter(Boolean);
+          },
+        ),
       );
     }),
+    many && canWrite(x) && more(x),
     el(
       "div",
       { class: "actions" },
@@ -1272,7 +1350,8 @@ function questionCard(x, head) {
             id: "sendall",
             class: "go",
             disabled: n < all.length,
-            onclick: () => reply(x, { answers: chosenHere, undo: true }),
+            onclick: () =>
+              reply(x, { answers: chosenHere, more: drafts[`${key(x)}/more`] || "", undo: true }),
           },
           `Send ${all.length} answers `,
           kbd("Enter"),
@@ -1310,6 +1389,48 @@ function questionCard(x, head) {
         " to take the recommended answers after 10 s. This includes this question.",
       ),
   );
+}
+// "1, but keep it small" is the first answer with words of the user. "3 files only" is an own answer.
+const WITH =
+  /^(\d)(?:$|[.,:;)]+(?!\d)\s*|\s+(?=(?:but|and|with|also|only|plus|если|но|и|а|только)(?!\p{L}|\s+\d)))/iu;
+function own(d, text) {
+  const said = text.trim(),
+    found = WITH.exec(said),
+    chose = found && d.options[found[1] - 1];
+  return chose ? [chose.text, said.slice(found[0].length)].filter((part, i) => !i || part) : [said];
+}
+// Words for all the answers of a question with some decisions. They go out with the answers.
+function more(x) {
+  const draft = `${key(x)}/more`;
+  return area(
+    draft,
+    "Add your words to these answers (optional)",
+    () => $("sendall")?.click(),
+    () => decide(x),
+  );
+}
+function area(draft, placeholder, enter, input) {
+  const field = el(
+    "textarea",
+    {
+      rows: 1,
+      "data-keep": true,
+      "aria-label": placeholder,
+      placeholder,
+      oninput: () => {
+        drafts[draft] = field.value;
+        saved("drafts", JSON.stringify(drafts));
+        input?.();
+      },
+      onkeydown: (e) => {
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        if (!e.repeat) enter();
+      },
+    },
+    drafts[draft] || "",
+  );
+  return field;
 }
 const checks = (all) =>
   el(
@@ -1430,6 +1551,7 @@ function resultCard(x, head) {
 function mainCard(x) {
   const head = `${kind(x)} · waits ${ago(x.since)}`;
   if (sent) return sentCard(x);
+  if (x.needs === "fault") return faultCard(x);
   if (looksFinished(x)) return finishedCard(x);
   if (x.needs === "question") return questionCard(x, head);
   if (x.needs === "result") return resultCard(x, `Result · waits ${ago(x.since)}`);
@@ -1545,13 +1667,39 @@ function mainCard(x) {
       el("p", null, "The agent continues. Nothing for you now."),
       write(x, "Not right? Write to the agent"),
     );
+  if (later(x))
+    return card(
+      "",
+      `${FAULT[x.fault.why]} · stopped ${ago(x.fault.at)} ago`,
+      h2(`The same agent continues at ${when(later(x))}`),
+      el("p", null, el("code", null, x.fault.text)),
+      el(
+        "div",
+        { class: "actions" },
+        button("plain", () => post("await", { task: x.id, at: 0 }), "Do not wait"),
+      ),
+      write(x, "Or write to the agent now"),
+    );
   const report = x.messages.findLast((m) => m.author === "agent")?.at || x.created,
     old = now() - report > 86400 && ` · no report for ${ago(report)}`;
   return card(
     "",
     [kind(x), x.state === "waiting" && ` · ${ago(x.since)}`, old],
     h2(oneLine(x.note || x.plan[x.step - 1] || x.stage) || "Starts"),
-    awaited(x) || el("p", { class: "dim" }, "Nothing for you now. The agent asks when it needs you."),
+    x.quiet
+      ? el(
+          "div",
+          { class: "notice" },
+          el("span", null, "The agent writes nothing. It can wait for a long command, or it hangs."),
+          swapping !== key(x) &&
+            el(
+              "div",
+              { class: "actions" },
+              button("plain", () => seek(x), "Replace the agent ", kbd("s")),
+              button("link", () => reveal(x), "Show terminal"),
+            ),
+        )
+      : awaited(x) || el("p", { class: "dim" }, "Nothing for you now. The agent asks when it needs you."),
     write(x, "Write to the agent"),
   );
 }
@@ -1571,6 +1719,341 @@ function awaited(x) {
     show,
   );
 }
+// Who continues a task: after a limit, or because the user wants a different agent.
+// What the hub knows about an agent: if it works now, and the words for that.
+function health({ worked, fault }) {
+  if (!fault || worked > fault.at)
+    return worked ? ["ok", `Worked ${ago(worked)} ago`] : ["new", "Not used this week"];
+  if (fault.why !== "limit") return ["near", `${FAULT[fault.why]} ${ago(fault.at)} ago`];
+  if (fault.reset > now()) return ["out", `Out until ${when(fault.reset)}`];
+  return fault.reset || now() - fault.at > 5 * 3600
+    ? ["near", "The limit can be over"]
+    : ["out", `Out of limit ${ago(fault.at)} ago`];
+}
+// With words, each agent and model that has them. Without a hit, the last word is a model that the hub never saw.
+function candidates(x) {
+  const words = seeks.words.toLowerCase().split(/\s+/).filter(Boolean),
+    secret = [x.space, x.account].filter((name) => state.private.includes(name)),
+    allowed = state.setups.filter((s) => secret.every((name) => s.launch.split(" ")[1] === name)),
+    has = (s, model, all) => {
+      const text = `${agentName(s.launch)} ${s.launch} ${model}`.toLowerCase();
+      return all.every((word) => text.includes(word));
+    },
+    rank = (s) =>
+      ({ ok: 0, new: 1, near: 2, out: 4 })[health(s)[0]] +
+      (s.launch.split(" ")[1] === x.account ? 0 : 1) +
+      (s.launch.split(" ")[0] === x.kind ? 0 : 0.5),
+    order = (a, b) => rank(a.s) - rank(b.s) || b.s.worked - a.s.worked;
+  if (!words.length)
+    return allowed
+      .filter((s) => s.launch !== x.setup)
+      .map((s) => ({ s, model: "" }))
+      .sort(order)
+      .slice(0, 4);
+  const hits = allowed
+    .flatMap((s) => [
+      ...(has(s, "", words) ? [{ s, model: "" }] : []),
+      ...s.models.filter((m) => !has(s, "", words) && has(s, m, words)).map((model) => ({ s, model })),
+    ])
+    .sort(order);
+  const model = seeks.words.trim().split(/\s+/).at(-1);
+  return (
+    hits.length
+      ? hits
+      : allowed
+          .filter((s) => has(s, "", words.slice(0, -1)) && !/^pi \S+ /.test(s.launch))
+          .map((s) => ({ s, model, unknown: true }))
+          .sort(order)
+  ).slice(0, 5);
+}
+const candidateName = ({ s, model }) => agentName(s.launch) + (model ? ` · ${model}` : "");
+const runsAs = ({ s, model }) =>
+  !model
+    ? s.command
+    : s.any && !/^claude \S+ /.test(s.launch)
+      ? s.any.replace("*", model)
+      : `${s.command} --model ${model}`;
+const dot = (is) => el("i", { class: `dot ${is}`, "aria-hidden": "true" });
+function seek(x) {
+  if (x.needs !== "fault") {
+    swapping = swapping === key(x) ? "" : key(x);
+    seeks = { words: "", at: 0 };
+    sent = null;
+    drawTask();
+  }
+  if (!touch.matches) $("seek")?.focus();
+}
+function agentChip(x) {
+  const setup = state.setups.find((s) => s.launch === x.setup);
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "plain agent",
+      title: "Replace the agent, the provider or the model",
+      "aria-expanded": `${swapping === key(x) || x.needs === "fault"}`,
+      onclick: () => seek(x),
+    },
+    dot(x.needs === "fault" ? "out" : setup ? health(setup)[0] : "ok"),
+    [who(x), x.model].filter(Boolean).join(" · "),
+    " ",
+    kbd("s"),
+  );
+}
+function swapCard(x) {
+  return card(
+    "",
+    "Replace the agent",
+    h2("Who continues this task?"),
+    el(
+      "p",
+      { class: "dim" },
+      x.open ? `${who(x)} stops and its session closes.` : "The session is closed. A new one starts.",
+    ),
+    ...swapPanel(
+      x,
+      button("link", () => seek(x), "Cancel"),
+    ),
+  );
+}
+function faultCard(x) {
+  const { why, at, text, reset } = x.fault;
+  return card(
+    "halted",
+    `${FAULT[why]} · stopped ${ago(at)} ago`,
+    h2(`${[who(x), x.model].filter(Boolean).join(" · ")} cannot continue`),
+    text && el("p", null, el("code", null, text)),
+    ...swapPanel(
+      x,
+      reset > now() &&
+        x.open &&
+        button(
+          "plain",
+          () =>
+            once(
+              x,
+              async () =>
+                (await post("await", { task: x.id, at: reset + 60 })) &&
+                stay(x, `The same agent continues at ${when(reset + 60)}.`),
+            ),
+          `Wait, continue at ${when(reset + 60)}`,
+        ),
+      canWrite(x) &&
+        button("plain", () => reply(x, { text: "Continue", undo: true }), "Try the same agent again"),
+    ),
+  );
+}
+function swapPanel(x, ...others) {
+  const draft = `${key(x)}/swap`,
+    list = el("div", { class: "options", id: "swaps" }),
+    runs = el("p", { class: "after" }),
+    go = el("button", { type: "button", id: "swap", class: "go" });
+  let all = [];
+  const run = async () => {
+    const one = all[seeks.at];
+    if (!one || go.disabled) return;
+    go.disabled = true;
+    go.textContent = "Starts the agent…";
+    await once(x, async () => {
+      const order = { task: x.id, launch: one.s.launch, model: one.model, text: drafts[draft] || "" };
+      if (!(await post("replace", order))) return;
+      delete drafts[draft];
+      saved("drafts", JSON.stringify(drafts));
+      swapping = "";
+      stay(x, `${candidateName(one)} continues “${x.title}”.`);
+    });
+    show();
+  };
+  const show = () => {
+    all = candidates(x);
+    seeks.at = Math.max(0, Math.min(seeks.at, all.length - 1));
+    const one = all[seeks.at];
+    list.replaceChildren(
+      ...all.map((c, i) => {
+        const [is, words] = health(c.s);
+        return el(
+          "button",
+          {
+            type: "button",
+            class: "opt one",
+            "aria-pressed": `${c === one}`,
+            onclick: () => {
+              seeks.at = i;
+              show();
+            },
+          },
+          el("span", { class: "num" }, String(i + 1)),
+          el(
+            "strong",
+            null,
+            candidateName(c),
+            !i && !seeks.words && ["ok", "new"].includes(is) && el("em", null, "Recommended"),
+            c.unknown && el("em", null, "The hub does not know this model"),
+          ),
+          el("small", null, dot(is), words),
+        );
+      }),
+      all.length ? "" : el("p", { class: "dim" }, "No agent in config.json has these words."),
+    );
+    const step = x.plan.length && `the plan at step ${Math.min(x.step, x.plan.length)}`;
+    runs.replaceChildren(
+      ...(one
+        ? [
+            "Runs ",
+            el("code", null, runsAs(one)),
+            ` in the same folder. It gets ${["the goal", step, "your decisions"].filter(Boolean).join(", ")}, and looks at git. It does not get the full conversation.`,
+          ]
+        : []),
+    );
+    go.disabled = !one || lost;
+    go.replaceChildren(one ? `Continue with ${candidateName(one)} ` : "Continue ", kbd("⌘↵"));
+  };
+  go.onclick = run;
+  const seekField = el("input", {
+    id: "seek",
+    "data-keep": true,
+    "aria-label": "Type an agent, a provider or a model",
+    placeholder: "Or type: pi, deepseek, a model",
+    autocomplete: "off",
+    spellcheck: "false",
+    value: seeks.words,
+    oninput: () => {
+      seeks = { words: seekField.value, at: 0 };
+      show();
+    },
+    onkeydown: (e) => {
+      const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (by) {
+        e.preventDefault();
+        seeks.at += by;
+        show();
+      } else if (e.key === "Enter" && !e.metaKey && !e.repeat && !e.isComposing) run();
+    },
+  });
+  show();
+  return [
+    list,
+    el("div", { class: "pair" }, seekField, area(draft, "Words for the new agent (optional)", run)),
+    runs,
+    el("div", { class: "actions" }, go, ...others),
+  ];
+}
+
+// The numbers of the last days.
+const tokens = (n) =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1e3 ? `${Math.round(n / 1e3)} k` : `${n}`;
+const money = (n) => `$${n < 10 ? n.toFixed(2) : Math.round(n)}`;
+const long = (s) => {
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 && m < 600 ? ` ${m % 60} min` : ""}`;
+};
+function numbersPage() {
+  if (!figures) return el("p", { class: "dim" }, "The hub counts.");
+  const { days, times } = figures,
+    top = Math.max(1, ...days.map((d) => d.done + d.failed)),
+    all = Object.values(times).reduce((a, b) => a + b, 0) || 1,
+    figure = (value, name, cls) => el("div", null, el("b", { class: cls }, value), el("small", null, name)),
+    section = (name, ...inside) => el("section", null, el("h3", null, name), ...inside),
+    setups = figures.setups,
+    paid = setups.some((s) => s.cost > 0);
+  const bar = (d) => {
+    const n = d.done + d.failed,
+      fill = el("i");
+    fill.style.height = `${(n / top) * 84}%`; // the rest is for the number
+    return el(
+      "li",
+      {
+        title: `${count(d.done, "task")} done, ${d.failed} failed, ${count(d.merged, "pull request")} merged`,
+      },
+      el("span", { class: "col" }, el("b", null, String(n)), fill),
+      el("small", null, new Date(`${d.day}T12:00`).toLocaleDateString([], { weekday: "short" })),
+    );
+  };
+  const part = ([name, text]) => {
+    const fill = el("i", { class: name === "user" ? "asking" : name });
+    fill.style.width = `${(times[name] / all) * 100}%`;
+    return el(
+      "li",
+      null,
+      el("span", null, text),
+      el("span", null, times[name] < 60 ? "0 min" : long(times[name])),
+      el("div", { class: "strip" }, fill),
+    );
+  };
+  const line = (s) =>
+    el(
+      "tr",
+      null,
+      el("td", null, agentName(s.launch)),
+      el("td", null, String(s.tasks)),
+      el("td", null, tokens(s.output)),
+      paid && el("td", null, s.cost ? money(s.cost) : "–"),
+      el("td", { class: s.limits ? "halt" : "" }, String(s.limits)),
+      el("td", null, String(s.failed)),
+    );
+  return el(
+    "div",
+    { class: "numbers" },
+    el("h1", null, `Last 7 days${space ? ` · ${title(space)}` : ""}`),
+    el(
+      "div",
+      { class: "figures" },
+      figure(String(figures.done), figures.failed ? `tasks done, ${figures.failed} failed` : "tasks done"),
+      figure(String(figures.merged), "pull requests merged"),
+      figure(figures.answer == null ? "–" : span(figures.answer), "your usual answer time"),
+      figure(
+        figures.lost ? long(figures.lost) : "0",
+        `lost to limits, ${count(figures.limits, "stop")}`,
+        figures.lost ? "halt" : "",
+      ),
+    ),
+    el(
+      "div",
+      { class: "halves" },
+      section("Tasks that ended each day", el("ul", { class: "days" }, days.map(bar))),
+      section(
+        "Where the time of the tasks went",
+        el(
+          "ul",
+          { class: "parts" },
+          [
+            ["working", "The agent worked"],
+            ["user", "It waited for you"],
+            ["fault", "Stopped by the provider"],
+            ["waiting", "It waited for something else"],
+          ].map(part),
+        ),
+      ),
+    ),
+    section(
+      "Agents",
+      setups.length
+        ? el(
+            "div",
+            { class: "wide" },
+            el(
+              "table",
+              null,
+              el(
+                "tr",
+                null,
+                ["Agent", "Tasks", "Output tokens", paid && "Cost", "Limit stops", "Errors"]
+                  .filter(Boolean)
+                  .map((name) => el("th", null, name)),
+              ),
+              setups.map(line),
+            ),
+          )
+        : el(
+            "p",
+            { class: "dim" },
+            "No agent reported its use yet. It starts with the next turn of each agent.",
+          ),
+      paid && el("p", { class: "after" }, "Only Pi reports a cost. It is an estimate from list prices."),
+    ),
+  );
+}
+
 const asked = (x, answer) => x.messages.find((m) => m.id === answer.question)?.text || "";
 function header(x) {
   const open = x.id && !ended(x);
@@ -1580,7 +2063,12 @@ function header(x) {
     el(
       "p",
       { class: "small dim" },
-      [x.effort !== x.repos[0] && x.effort, where(x), x.model, x.id && `#${x.id}`]
+      [
+        x.effort !== x.repos[0] && x.effort,
+        open ? x.repos.join(", ") : where(x),
+        !open && x.model,
+        x.id && `#${x.id}`,
+      ]
         .filter(Boolean)
         .join(" · "),
     ),
@@ -1589,6 +2077,7 @@ function header(x) {
     el(
       "div",
       { class: "bar" },
+      open && x.kind && agentChip(x),
       x.open && button("plain", () => reveal(x), "Show terminal ", kbd("o")),
       open &&
         el(
@@ -1757,7 +2246,7 @@ function about(x) {
       !looksFinished(x) &&
       x.left?.length > 0 &&
       section("Git", checks(x.left)),
-    !ended(x) && section("Time", strip(x)),
+    x.created > 0 && section("Time and use", !ended(x) && strip(x), use(x)),
     said.length > 0 &&
       el(
         "details",
@@ -1774,7 +2263,29 @@ function about(x) {
       ),
   );
 }
+function use(x) {
+  const worked = (x.changes || []).reduce((sum, c, i, all) => {
+      const last = i === all.length - 1;
+      return c.state === "working" ? sum + (last ? now() : all[i + 1].at) - c.at : sum;
+    }, 0),
+    fact = (name, value) => value && [el("dt", null, name), el("dd", null, value)];
+  return el(
+    "dl",
+    { class: "facts" },
+    fact("Agent worked", ended(x) && worked > 60 && long(worked)),
+    fact("Output", x.spent?.output > 0 && `${tokens(x.spent.output)} tokens`),
+    fact("Cost", x.spent?.cost > 0 && money(x.spent.cost)),
+    fact("Limits and errors", x.stops?.length > 0 && count(x.stops.length, "stop")),
+  );
+}
 function drawTask() {
+  if (chosen === "numbers") {
+    document.body.dataset.at = "task";
+    return $("task").replaceChildren(
+      el("div", { class: "back" }, button("link", leave, "‹ All tasks")),
+      numbersPage(),
+    );
+  }
   const x = shown,
     all = waiting(),
     at = all.findIndex((y) => key(y) === chosen);
@@ -1834,7 +2345,18 @@ function drawTask() {
           " · Show",
         ),
       ),
-    el("article", null, header(x), mainCard(x), about(x)),
+    el(
+      "article",
+      null,
+      header(x),
+      el(
+        "div",
+        { class: "cards" },
+        swapping === key(x) && x.needs !== "fault" && !sent && swapCard(x),
+        mainCard(x),
+      ),
+      about(x),
+    ),
   );
   if (lost) {
     for (const node of $("task").querySelectorAll(
@@ -1884,6 +2406,7 @@ function draw(force) {
       lost,
       speech?.file,
       state.now.filter(aimed).map(key),
+      figures,
     ]),
     task = JSON.stringify([
       shown,
@@ -1892,6 +2415,8 @@ function draw(force) {
       waiting().map(key),
       state.now.filter((x) => x.pick).map(key),
       restorable.map((drop) => drop.id),
+      chosen === "numbers" && figures,
+      (shown?.needs === "fault" || swapping) && state.setups,
       minute,
       lost,
     ]);
@@ -1923,7 +2448,8 @@ function open(to, replace) {
   chosen = to;
   sent = null;
   dropping = "";
-  wrong = "";
+  wrong = swapping = "";
+  seeks = { words: "", at: 0 };
   current = 0;
   if (location.hash.slice(1) !== to)
     history[replace ? "replaceState" : "pushState"](
@@ -1967,13 +2493,27 @@ function tick() {
     bar.style.width = `${Math.min(100, Math.max(0, (bar.dataset.end - now()) * 10))}%`;
 }
 // A popover is also above an open dialog.
-function note(text, time = 5000) {
+function note(text, time = 5000, undo = null) {
   const box = $("note");
-  if (box.matches(":popover-open")) box.hidePopover();
-  box.textContent = text;
+  // The key u must not find the button of a note that is gone.
+  const hide = () => {
+    if (box.matches(":popover-open")) box.hidePopover();
+    box.replaceChildren();
+  };
+  hide();
+  const back = () => {
+    hide();
+    undo();
+  };
+  box.replaceChildren(
+    text,
+    undo
+      ? el("button", { type: "button", id: "undo", class: "inline", onclick: back }, "Undo ", kbd("u"))
+      : "",
+  );
   box.showPopover();
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), time);
+  noteTimer = setTimeout(hide, time);
 }
 async function post(name, data) {
   try {
@@ -2003,9 +2543,14 @@ async function once(x, run) {
     busy.delete(key(x));
   }
 }
-// The page stays on the task after every action. Only the user moves on.
-function stay(x, text, undo) {
+// After an answer the next task that waits opens. In all other cases only the user moves on.
+function stay(x, text, undo, answered) {
   if (chosen !== key(x)) return note(text); // the user is at a different task already
+  const next = answered && x.needs && !$("new").open && waiting().find((y) => key(y) !== key(x));
+  if (next) {
+    open(key(next), true);
+    return note(text, undo ? 3600 : 5000, undo);
+  }
   sent = { text, undo, until: Date.now() + (undo ? 3600 : 0) };
   if (!$("new").open) document.activeElement?.blur();
   draw(true);
@@ -2014,14 +2559,14 @@ function stay(x, text, undo) {
 const finish = (x, action, text, more) =>
   once(x, async () => (await post(action, { task: x.id, ...more })) && stay(x, text));
 // typed: the text comes from the user, not from a button that asks the agent for something.
-const reply = (x, { text = "", answers, undo, typed }) =>
+const reply = (x, { text = "", answers, more = "", undo, typed }) =>
   once(x, async () => {
     const to = key(x),
       asked = x.question && `${to}/${x.question.id}`,
       seen = x.needs === "terminal" ? x.text : "";
     undo &&= x.open; // a new session starts with the answer
     const data = x.id
-      ? { task: x.id, question: x.question?.id ?? null, seen, text, answers, undo }
+      ? { task: x.id, question: x.question?.id ?? null, seen, text, answers, more, undo }
       : { session: x.session, seen, text };
     if (!(await post(x.id ? "answer" : "say", data))) return;
     if (x.id && !x.open) await post("continue", { task: x.id });
@@ -2034,7 +2579,9 @@ const reply = (x, { text = "", answers, undo, typed }) =>
     const back = async () => {
       if (!(await post("undo", { task: x.id }))) return;
       sent = null;
+      if (chosen !== to) open(to, true);
       if (answers) picks[asked] = answers;
+      if (more) drafts[`${to}/more`] = more;
       current = answers?.length || 0;
       draw(true);
     };
@@ -2042,6 +2589,7 @@ const reply = (x, { text = "", answers, undo, typed }) =>
       x,
       answers ? `Sent ${answers.length} answers.` : DID.get(text) || `Sent: ${text}`,
       undo && x.question && back,
+      true,
     );
   });
 const SIMPLER =
@@ -2098,6 +2646,11 @@ async function read() {
     } else if (r.status !== 304) throw new Error();
     loaded = now();
     lost = false;
+    if (now() - counted.at > (chosen === "numbers" ? 10 : 60) || counted.space !== space) {
+      counted = { at: now(), space };
+      const got = await fetch(`/api/numbers?${new URLSearchParams({ space })}`);
+      if (got.ok && counted.space === space) figures = await got.json();
+    }
     const more = wanted();
     if (r.status === 200 || got !== more.join()) {
       got = "";
@@ -2285,10 +2838,6 @@ function guess(p = pieces[nth]) {
     fresh: !setup.workspaces.includes(workspace),
   };
 }
-const agentName = (launch) => {
-  const [kind, account, router] = launch.split(" ");
-  return launch && `${title(kind)} ${account}${router ? ` · ${router.replace("router/", "")}` : ""}`;
-};
 const FIELDS = [
   ["team", "Who", "Who does it", (g) => (g.team ? "A team" : "One agent")],
   ["project", "In", "Repository", (g) => g.project || "?"],
@@ -3634,17 +4183,20 @@ const KEYS = [
   ["r", "Write to the agent"],
   ["e", "Ask for a simpler question"],
   ["a", "Autopilot on or off for this task"],
+  ["s", "Replace the agent, the provider or the model"],
   ["o", "Show the terminal"],
   ["j k", "Next or previous task"],
   ["n", "Write work, an answer or a question"],
   ["m", "Speak it"],
   ["/", "Find a task"],
   ["d", "Open or finished tasks"],
+  ["w", "The numbers of the week"],
   ["Esc", "Close, or go back"],
 ];
 $("help")
   .querySelector("dl")
   .append(...KEYS.flatMap(([k, text]) => [el("dt", null, kbd(k)), el("dd", null, text)]));
+$("pulse").onclick = () => open("numbers");
 $("keys").onclick = () => $("help").showModal();
 addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.metaKey && $("new").open) {
@@ -3666,10 +4218,14 @@ addEventListener("keydown", (e) => {
     return;
   }
   if ($("help").open) return;
+  if (e.key === "Enter" && e.metaKey && $("swap")) {
+    e.preventDefault();
+    return e.repeat || $("swap").click();
+  }
   if (e.target.matches?.("input, textarea, select")) {
     if (e.key === "Escape") {
       if (e.target.id === "find") clearFind();
-      if (e.target.matches("[data-keep]")) wrong = "";
+      if (e.target.matches("[data-keep]")) wrong = swapping = "";
       e.target.blur();
       draw(true);
     }
@@ -3682,7 +4238,9 @@ addEventListener("keydown", (e) => {
     at = all.findIndex((y) => key(y) === chosen),
     go = (y) => y && open(key(y), true);
   if (/^[1-9]$/.test(e.key))
-    document.querySelectorAll(x?.question && !sent ? ".current .opt" : ".card .opt")[e.key - 1]?.click();
+    document
+      .querySelectorAll($("swaps") ? "#swaps .opt" : x?.question && !sent ? ".current .opt" : ".card .opt")
+      [e.key - 1]?.click();
   else if (e.key === "Enter" && e.target === document.body) ($("next") || $("sendall"))?.click();
   else if (e.key === "u") ($("unsend") || $("undo") || $("restore"))?.click();
   else if (e.key === "j" || e.key === "ArrowDown") go(all[at + 1]);
@@ -3690,6 +4248,8 @@ addEventListener("keydown", (e) => {
   else if (e.key === "r") document.querySelector(".current [data-say], [data-say]")?.focus();
   else if (e.key === "e" && x?.needs === "question" && x.reachable && !sent) explain(x);
   else if (e.key === "a" && x?.id && !ended(x)) pilot(x);
+  else if (e.key === "s" && x?.id && !ended(x)) seek(x);
+  else if (e.key === "w") open(chosen === "numbers" ? "" : "numbers");
   else if (e.key === "o" && x?.open) reveal(x);
   else if (e.key === "/") $("find").focus();
   else if (e.key === "n") compose();
@@ -3697,7 +4257,8 @@ addEventListener("keydown", (e) => {
   else if (e.key === "?") $("help").showModal();
   else if (e.key === "d") turn(tab === "now" ? "done" : "now");
   else if (e.key === "Escape" && find) clearFind();
-  else if (e.key === "Escape" && narrow.matches && x) leave();
+  else if (e.key === "Escape" && swapping) seek(x);
+  else if (e.key === "Escape" && narrow.matches && document.body.dataset.at === "task") leave();
   else return;
   e.preventDefault();
 });

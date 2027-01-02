@@ -97,13 +97,36 @@ stateDiagram-v2
   working --> waiting: wait
   working --> quiet: the turn ends<br/>two times without a reason
   asking --> working: you answer
-  quiet --> working: you write
+  quiet --> working: you write,<br/>or a new agent continues
+  working --> quiet: error of the provider
   waiting --> working: stage
   working --> done: finish --good
   working --> failed: finish --bad
 ```
 
 When a turn ends without a reason, the hub first asks the agent one time. Then it shows you the last words of the agent.
+
+### An error of the provider
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Hook
+  participant DB as hub.db
+  participant Server
+  Agent->>Hook: StopFailure, or agent_settled with an error in Pi
+  Hook->>DB: fault: limit, signin or provider
+  DB-->>Server: The task needs you
+  alt You select an agent
+    Server->>Server: Closes the old session
+    Server->>DB: continued, with the new agent, account and profile
+  else You select "Wait"
+    Server->>DB: fault.again: the time
+    Server->>DB: At this time: a message to the same agent
+  end
+```
+
+A `fault` ends when the state of its task changes. An error that comes again in 5 minutes is the same fault. If the agent has an open question, the question stays and there is no fault: the answer starts a turn, and that turn shows the error again. `usage.py` finds the kind of error and the end of the limit in the text, because Claude Code and the providers have no common code for them.
 
 On the page, you can end a task from each state: "Drop task" makes it `failed`, "Mark as done" makes it `done`. "Undo" after "Drop" on a row gives the task its state, question and note back, as long as nothing else happened to it.
 
@@ -244,6 +267,8 @@ erDiagram
   TASK ||--o{ LETTER : "sends and gets"
   TASK ||--o| WAITS : "waits for a task"
   TASK ||--o{ HEARD : "heard of"
+  TASK ||--o{ FAULT : "stopped at"
+  TASK ||--o{ TURN : "used, by day, agent and model"
   DRAFT {
     text text "until the user starts it"
     text author "an agent, or empty for the user"
@@ -295,6 +320,17 @@ erDiagram
   HEARD {
     int other "a task that the agent heard of"
   }
+  FAULT {
+    text why "limit, signin or provider"
+    text agent "with account and router, as it was"
+    real ended "empty: the task stands there now"
+    real again "the user waits until then"
+  }
+  TURN {
+    text day
+    int output "tokens"
+    real cost "only from Pi"
+  }
   PLACE {
     text folder
     text branch
@@ -308,6 +344,8 @@ erDiagram
 The server examines the open questions every 1.5 seconds and does the work of autopilot. The page can be closed.
 
 The table `words` is a full-text index (SQLite FTS5) with one row for each task. The store writes it with each message.
+
+The table `reading` holds how far the hub read each transcript. The hook of Claude Code reads only the new part, also of the subagents. Pi reports its messages itself.
 
 There is one database. `space` divides the tasks into personal and work tasks.
 
@@ -340,6 +378,7 @@ The stream says only that the state changed. It sends a ping each 3 seconds. If 
 | `config.py` | Accounts, spaces and launch commands from `config.json` |
 | `hooks.py` | The code in the hooks of Claude Code, Pi and agterm |
 | `server.py`, `page/` | The page and its API |
+| `usage.py` | Errors of the providers, tokens, and the numbers of a week |
 | `files.py` | Images and sounds: types, storage, clipboard |
 | `microphone.py` | Records on this Mac |
 | `voice.py`, `voice.mjs` | Speech to text, and its correction by Claude |
@@ -382,6 +421,9 @@ The store writes its events after the commit, so a change that was rolled back i
 | The server stops | Agents can report. The page shows an error. `agent-hub open` starts the server again. |
 | An update deletes the files of the old version | All links go through the `opt` folder of Homebrew, thus to the new version. The server examines this link every 2 seconds. If the version is different, it starts the new one in the same process, and the page loads again. |
 | The hook stops | The answer stays in the database. The hook of the next turn gives it to the agent. |
+| The provider refuses the agent | The task moves to "Needs you" with the error. You select who continues. |
+| The agent writes nothing for 20 minutes | The page says so. The server looks at the time of the transcript. |
+| The new agent cannot start | The task is in "Session closed", or its card says why. All that was said stays. |
 | The session closes | The task moves to "Session closed". You can continue or drop it. An open question stays in "Needs you". |
 | The new session has an agent of a different account | The agent does not get the task, and the page says why. |
 | The server cannot save a new task | It closes the new session. |

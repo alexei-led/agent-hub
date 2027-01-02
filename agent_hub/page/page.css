@@ -13,6 +13,8 @@
   --you: light-dark(#f47230, #e76624);
   --call: color-mix(in srgb, var(--you) 62%, var(--ink));
   --wash: color-mix(in srgb, var(--you) 9%, var(--bg));
+  --stop: light-dark(#c9304a, #e0506a);
+  --halt: color-mix(in srgb, var(--stop) 80%, var(--ink));
   --good: color-mix(in srgb, #1a9e3c 70%, var(--ink));
   --bad: color-mix(in srgb, #e5484d 75%, var(--ink));
 }
@@ -903,6 +905,9 @@ h3 {
 .quiet {
   background: var(--line);
 }
+.fault {
+  background: var(--stop);
+}
 .waiting {
   background: repeating-linear-gradient(115deg, var(--edge) 0 2px, transparent 2px 5px);
 }
@@ -927,6 +932,186 @@ summary {
 }
 .empty strong {
   font-size: 20px;
+}
+
+/* Who continues a task. */
+.halt {
+  color: var(--halt);
+}
+.cards {
+  display: grid;
+  gap: 14px;
+}
+.card.halted {
+  border-color: color-mix(in srgb, var(--stop) 34%, var(--bg));
+  background: color-mix(in srgb, var(--stop) 7%, var(--bg));
+}
+.halted .head {
+  color: var(--halt);
+}
+.card code {
+  overflow-wrap: anywhere;
+}
+.opt.one {
+  grid-template-columns: 18px 1fr auto;
+  align-items: baseline;
+}
+.opt.one small {
+  grid-column: 3;
+  white-space: nowrap;
+}
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.dot.new {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--edge);
+}
+.dot.near {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--you);
+}
+.dot.out {
+  border-radius: 1px;
+  background: var(--stop);
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  align-items: start;
+}
+.agent {
+  overflow-wrap: anywhere;
+}
+.notice {
+  display: grid;
+  gap: 6px;
+}
+.says {
+  display: grid;
+  gap: 4px;
+}
+.says .after:empty {
+  display: none;
+}
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 14px;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.facts dt {
+  color: var(--dim);
+}
+
+/* The numbers of the week. */
+#pulse {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 13px;
+}
+#pulse:hover {
+  background: var(--hover);
+}
+#pulse b {
+  color: var(--ink);
+}
+.numbers {
+  display: grid;
+  gap: 26px;
+  max-width: 940px;
+}
+.numbers section {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.numbers h3 {
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 600;
+}
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 16px;
+}
+.figures b {
+  display: block;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.figures small,
+.days small {
+  color: var(--dim);
+  font-size: 13px;
+}
+.halves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 26px 40px;
+}
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  text-align: center;
+}
+.days .col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 130px;
+  border-bottom: 1px solid var(--edge);
+}
+.days b {
+  font-size: 13px;
+  font-weight: 400;
+}
+.days i {
+  width: min(24px, 100%);
+  border-radius: 4px 4px 0 0;
+  background: var(--work);
+}
+.parts {
+  display: grid;
+  gap: 10px;
+}
+.parts li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  font-size: 14px;
+}
+.parts .strip {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.numbers table {
+  width: 100%;
+}
+.numbers th {
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 400;
+}
+.numbers :is(th, td):not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
 }
 @container pane (min-width: 960px) {
   article {
@@ -1419,6 +1604,18 @@ input[type="checkbox"] {
   }
   .opt {
     padding: 12px;
+  }
+  .pair {
+    grid-template-columns: 1fr;
+  }
+  .opt.one {
+    grid-template-columns: 18px 1fr;
+  }
+  .opt.one small {
+    grid-column: 2;
+  }
+  .numbers {
+    padding-top: 2px;
   }
   .pilotbox .go {
     flex: 1 1 100%;

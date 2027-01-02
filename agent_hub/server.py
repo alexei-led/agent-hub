@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from agent_hub import __version__, brief, config, doctor, files, log, router, term, voice
+from agent_hub import __version__, brief, config, doctor, files, log, router, term, usage, voice
 from agent_hub.microphone import microphone
 from agent_hub.store import ENDED, FROM_USER, Agent, HubError, Store
 
@@ -43,7 +43,7 @@ LOOK, EVENTS_AGE = 0.05, 5
 QUIET = {"session.selected", "pane.focused", "progress", "message", "notify", "opener.run"}
 STREAMS, PING = 8, 3
 # Actions that drive agterm. Only one runs at a time, so that two clicks do not start two sessions.
-TERMINAL = ("track", "say", "continue", "close", "shut", "route", "router")
+TERMINAL = ("track", "say", "continue", "replace", "close", "shut", "route", "router")
 HOLD, TAKE_BACK, START = 4, 10, 25
 TRACK = (
     f"{FROM_USER} wants to follow this session on the hub page. Load the agent-hub skill. For the work that is "
@@ -69,6 +69,13 @@ COMMON = re.compile(
     "your|us|so|if|when|then|not?|do|does|can|could|should|would|will|must|have|has|please|need|want|team",
     re.IGNORECASE,
 )
+FAULTS = {
+    "limit": "The agent is out of limit",
+    "signin": "The agent cannot sign in",
+    "provider": "The provider of the agent gives an error",
+}
+# Seconds in which a working agent writes nothing. It can also wait for a long command, so this is only a hint.
+SILENCE = 1200
 WHY = {
     "silent": "The agent stopped and gave no reason",
     "closed": "The session closed before the task was finished",
@@ -78,6 +85,7 @@ WHY = {
 REPOSITORY = re.compile(r"github\.com/[^/]+/([^/#?]+)")
 PULL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
 PULL_AGE, LEFT_AGE = 600, 30
+LATELY = usage.DAYS * 86400
 
 
 def notify(title: str, text: str) -> None:
@@ -193,6 +201,8 @@ class View:
                 "outbox": outbox,
                 "router": router.state(accounts, sessions),
                 "sessions": others,
+                "setups": self._setups(accounts),
+                "private": [name for name in accounts.accounts if accounts.private(name)],
                 "trouble": trouble,
                 "spaces": list(accounts.accounts),
                 "version": __version__,
@@ -243,7 +253,7 @@ class View:
         """GitHub knows if a task is merged. Without gh, or for a repository that it cannot read, there is no hint."""
         while shutil.which("gh"):
             with self.lock:
-                rows = [*self.store.tasks(time.time()), *self.store.results()]
+                rows = [*self.store.tasks(time.time() - LATELY), *self.store.results()]
             for link in dict.fromkeys(link for row in rows for link in PULL.findall(row["refs"])):
                 asked, state = self.pulls.get(link, (0, ""))
                 if state != "MERGED" and time.time() - asked > PULL_AGE:
@@ -275,7 +285,7 @@ class View:
         planned = bool(plan) and row["step"] > len(plan)
         if (
             row["state"] in ENDED
-            or needs not in ("", "closed", "silent")
+            or needs not in ("", "closed", "silent", "fault")
             or (opened and row["busy"])
             or not ((merged and (planned or not plan)) or (planned and not opened))
             or self.store.still_open(row["id"])
@@ -350,6 +360,10 @@ class View:
                     for title, answer in steering.steer():
                         if OWN:
                             notify(title, f"Autopilot answered: {answer}")
+                    # Without the tree of agterm, nobody knows which sessions are open.
+                    for title in steering.wake(self.tree[1]) if self.tree[0] and not self.tree[2] else ():
+                        if OWN:
+                            notify(title, "The limit is over. The agent continues")
                     self.stale = True  # some things change with time only, and config.json can change
                 self.current()
             except Exception as error:  # noqa: BLE001 (without this thread, the page gets no news)
@@ -390,6 +404,8 @@ class View:
                 text = " / ".join(item["question"] for item in task["question"]["decisions"])
             elif task["needs"] == "result":
                 text = f"{'Failed' if task['state'] == 'failed' else 'Finished'}: {task['note']}"
+            elif task["needs"] == "fault":
+                text = f"{FAULTS[task['fault']['why']]}: {task['fault']['text']}"
             else:
                 text = WHY[task["needs"]]
             notify(task["title"], text)
@@ -416,7 +432,12 @@ class View:
         needs = {"asking": "question", "quiet": "silent"}.get(row["state"], "")
         if ended:
             needs = "" if row["seen"] else "result"
-        elif not needs:
+        fault = None if ended else self.store.fault(row["id"])
+        # After the user said "wait", the task needs nobody until that time.
+        later = bool(fault and fault["again"] and node)
+        if fault and needs == "silent":
+            needs = "" if later else "fault"
+        elif not ended and not needs and not later:
             # Nobody reports from a new session: it stands at a login or at "Trust this folder?".
             silent = not row["conversation"] and time.time() - row["updated"] > START
             # An agent that waits for someone else can also end its turn with a question for the user.
@@ -425,7 +446,7 @@ class View:
                 "review" if review else "closed" if not node and not trouble else "terminal" if asks else ""
             )
         finished = self._finished(row, needs, bool(node))
-        if finished or needs in ("result", "closed", "silent"):
+        if finished or needs in ("result", "closed", "silent", "fault"):
             self.ending[row["id"]] = row
         else:
             self.ending.pop(row["id"], None)
@@ -481,7 +502,67 @@ class View:
             # Without the hooks, or after /clear, nothing in that pane can take a message.
             "reachable": bool(node and lives and lives.conversation == row["conversation"]),
             "launch": None if trouble else accounts.launcher(row["kind"], row["account"], row["router"]),
+            "setup": accounts.key(row["kind"], row["account"], row["router"]),
+            "fault": {**dict(fault), "reset": usage.reset(fault["text"], fault["said"])} if fault else None,
+            "quiet": self._quiet(row) if node and not needs else 0,
+            "spent": dict(zip(("output", "cost"), self.store.spent(row["id"]))),
+            "stops": [
+                dict(stop)
+                for stop in self.store.db.execute(
+                    "select at, ended, why from fault where task=? order by id", (row["id"],)
+                )
+            ],
         }
+
+    def _quiet(self, row: sqlite3.Row) -> float:
+        """Since when a working agent writes nothing, if that is long. 0: it writes, or nobody knows."""
+        if row["state"] != "working" or not row["busy"] or not row["conversation"]:
+            return 0
+        files = self.store.transcripts(row["conversation"])
+        sign = max(usage.last_sign(files), row["updated"]) if files else 0
+        return sign if sign and time.time() - sign >= SILENCE else 0
+
+    def _setups(self, accounts: config.Config) -> list[dict[str, Any]]:
+        """The agents that can continue a task, and how each of them did lately."""
+        found: dict[str, dict[str, Any]] = {}
+        since = time.time() - LATELY
+
+        def one(kind: str, account: str, router: str) -> dict[str, Any]:
+            key = accounts.key(kind, account, router)
+            line = accounts.launcher(kind, account, router)
+            other = accounts.launch.get(f"{kind} {account} *", "")  # the line for a model of any name
+            empty = {"launch": key, "command": line, "any": other, "worked": 0, "fault": None, "models": []}
+            return found.setdefault(key, empty)
+
+        for key in accounts.launch:
+            kind, account, router = [*key.split(" ", 2), "", ""][:3]
+            if router != "*":
+                one(kind, account, router)
+        for turn in self.store.turns(since):
+            if accounts.launcher(turn["agent"], turn["account"], turn["router"]):
+                setup = one(turn["agent"], turn["account"], turn["router"])
+                setup["worked"] = max(setup["worked"], turn["at"])
+                if turn["model"] not in setup["models"]:
+                    setup["models"].append(turn["model"])
+        for stop in self.store.faults(since):
+            if accounts.launcher(stop["agent"], stop["account"], stop["router"]):
+                setup = one(stop["agent"], stop["account"], stop["router"])
+                setup["fault"] = {
+                    "at": stop["said"],
+                    "why": stop["why"],
+                    "reset": usage.reset(stop["text"], stop["said"]),
+                }
+        return list(found.values())
+
+    def numbers(self, space: str = "") -> dict[str, Any]:
+        with self.lock, self.store.read_at_once():
+            accounts = config.load()
+            return usage.numbers(
+                self.store,
+                lambda row: accounts.key(row["kind"], row["account"], row["router"]),
+                lambda link: self.pulls.get(link, (0, ""))[1] == "MERGED",
+                space,
+            )
 
     def _other(self, node: dict[str, Any], accounts: config.Config) -> dict[str, Any]:
         folder, reviews = node.get("cwd") or "", [review["title"] for review in node.get("reviews", [])]
@@ -684,7 +765,7 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     with closes_on_fault(session):
         reread()
         task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
-    for path in folders:
+    for path in reversed(folders):  # the agent starts in the first
         store.works_in(task, config.checkout(path), path, "")
     store.recall(task, lambda row: accounts.recalls(row, agent, space))
     return task
@@ -922,19 +1003,32 @@ def type_in(store: Store, session: str, text: str, new: bool = False) -> None:
 
 
 def proceed(
-    store: Store, task: sqlite3.Row, reread: Reread, answer: Callable[[], None] = lambda: None
+    store: Store,
+    task: sqlite3.Row,
+    reread: Reread,
+    answer: Callable[[], None] = lambda: None,
+    swapped: tuple[tuple[str, str, str], str, str] | None = None,
 ) -> None:
     """Continue a task whose session is closed, on the same agent, account and router profile.
 
     answer runs when the session is open: if none opens, the question stays.
+    swapped: the agent that replaces it, its command, and more words for its first message.
     """
     sessions = term.sessions()
     if task["session"] in sessions:
         raise HubError("the session of this task is still open")
-    command = config.load().launcher(task["kind"], task["account"], task["router"])
+    agent, command, more = swapped or (
+        None,
+        config.load().launcher(task["kind"], task["account"], task["router"]),
+        "",
+    )
     if not command:
         raise HubError(f"config.json has no launch command for '{task['kind']} {task['account']}'")
-    folder = next((path for path in (task["project"], task["checkout"]) if Path(path).is_dir()), None)
+    # A new agent does not know the worktree, and the work that is not committed is there.
+    worked = [place["folder"] for place in reversed(store.places(task["id"]))] if swapped else []
+    folder = next(
+        (path for path in (*worked, task["project"], task["checkout"]) if Path(path).is_dir()), None
+    )
     if not folder:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
@@ -943,7 +1037,37 @@ def proceed(
     with closes_on_fault(session):
         reread()
         answer()
-        store.continued(task["id"], session, command)
+        store.continued(task["id"], session, command, agent, more)
+
+
+def swap(store: Store, task: sqlite3.Row, body: dict[str, Any], reread: Reread) -> None:
+    """A different agent continues the task. The old session closes first: two agents never write in one folder."""
+    accounts = config.load()
+    agent, command = accounts.setup(str(body["launch"]), str(body.get("model") or "").strip())
+    if task["state"] in ENDED:
+        raise HubError("this task has ended already")
+    for name in (task["space"], task["account"]):
+        if accounts.private(name) and agent[1] != name:
+            raise HubError(f"this task is {name}: only an agent of that account can continue it")
+    if not any(Path(path).is_dir() for path in (task["project"], task["checkout"])):
+        raise HubError(f"{task['checkout']} is gone")
+    sessions, session = term.sessions(), task["session"]
+    if session in sessions:
+        opened = open_tasks(store)
+        if opened.get(session) != task["id"]:
+            raise HubError("the session of this task has a different task now")
+        if why := held(sessions, session, opened, its_own=False):
+            raise HubError(why)
+        # An undoable close keeps the shell for some time, and an agent that works would go on there.
+        undoable = [] if sessions[session].get("status") == "active" else ["--undoable"]
+        term.ctl("session", "close", *undoable, "--target", session)
+        reread()
+    fault, words = store.fault(task["id"]), str(body.get("text") or "").strip()
+    more = " You replace the agent that worked on it. Its work can be in the folder and not committed: look at git"
+    more += " status before you change a file."
+    more += f" It stopped with this error: {fault['text'][:300]}" if fault else ""
+    more += f"\n\n{words}" if words else ""
+    proceed(store, task, reread, swapped=(agent, command, more))
 
 
 def open_tasks(store: Store) -> dict[str, int]:
@@ -951,9 +1075,17 @@ def open_tasks(store: Store) -> dict[str, int]:
     return {task["session"]: task["id"] for task in store.tasks(time.time())}
 
 
-def held(sessions: dict[str, dict[str, Any]], session: str, opened: dict[str, int]) -> str:
-    """Why the hub must not close this session. agterm closes its companions with it."""
-    team = [sessions[session], *(other for other in sessions.values() if other.get("parent") == session)]
+def held(
+    sessions: dict[str, dict[str, Any]], session: str, opened: dict[str, int], its_own: bool = True
+) -> str:
+    """Why the hub must not close this session. agterm closes its companions with it.
+
+    its_own: the agent of the session itself can also be a reason.
+    """
+    team = [
+        *([sessions[session]] if its_own else []),
+        *(other for other in sessions.values() if other.get("parent") == session),
+    ]
     if any(member.get("status") in ("active", "blocked") or member.get("reviews") for member in team):
         return "an agent of this session still works or asks something, look at its terminal first"
     if number := next((opened[member["id"]] for member in team if member["id"] in opened), 0):
@@ -1069,6 +1201,7 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
             if len(body["answers"]) != len(decisions):
                 raise HubError("the question changed, read the new one first")
             text = brief.compose(decisions, [str(answer) for answer in body["answers"]])
+            text += f"\n\n{more}" if (more := str(body.get("more") or "").strip()) else ""
         still_asks(task["session"], body.get("seen"))
         store.answer(task["id"], body.get("question"), str(text), hold=HOLD if body.get("undo") else 0)
     elif name == "send":
@@ -1091,6 +1224,10 @@ def act(store: Store, name: str, body: dict[str, Any], reread: Reread, port: int
         store.unfinished(int(body["task"]))
     elif name == "continue":
         proceed(store, store.task(int(body["task"])), reread)
+    elif name == "await":
+        store.later(int(body["task"]), float(body["at"]))
+    elif name == "replace":
+        swap(store, store.task(int(body["task"])), body, reread)
     elif name == "close":
         close(store, store.task(int(body["task"])), reread, bool(body.get("keep")))
     elif name == "shut":
@@ -1215,6 +1352,7 @@ def server(store: Store, port: int = PORT) -> Hub:
         "/api/tasks": view.listed,
         "/api/done": view.done,
         "/api/similar": view.similar,
+        "/api/numbers": view.numbers,
     }
 
     class Handler(BaseHTTPRequestHandler):
