@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from agent_hub import config, log, term
+from agent_hub import config, log, term, usage
 from agent_hub.store import FROM_USER, Agent, HubError, Store
 
 POLL = 0.5
@@ -86,7 +86,7 @@ def last_turn(event: dict) -> tuple[str, str]:
             entry = json.loads(line)
         except ValueError:
             continue
-        if entry.get("type") != "assistant" or entry.get("isSidechain"):
+        if entry.get("type") != "assistant" or entry.get("isSidechain") or entry.get("isApiErrorMessage"):
             continue
         texts = [part["text"] for part in entry["message"]["content"] if part.get("type") == "text"]
         if texts:
@@ -130,6 +130,9 @@ def claude(store: Store) -> int:
         return 0
     name = event.get("hook_event_name")
     store.register(agent)
+    transcript = str(event.get("transcript_path") or "")
+    if transcript and store.current(agent.conversation):
+        store.reading(transcript, agent.conversation)  # the hub looks there if the agent still writes
     if name == "UserPromptSubmit":
         prompt = str(event.get("prompt") or "").lstrip()
         source = next((name for start, name in SOURCES if prompt.startswith(start)), "user")
@@ -153,6 +156,11 @@ def claude(store: Store) -> int:
         words, model = last_turn(event)
         store.used(agent.conversation, model)
         text = store.stopped(agent.conversation, words, term.asks(words))
+    if name == "StopFailure":
+        words = str(event.get("last_assistant_message") or event.get("error") or "").strip()[-1500:]
+        store.broke(agent.conversation, usage.fault(words, str(event.get("error") or "")), words)
+    if transcript and name in ("Stop", "StopFailure") and store.current(agent.conversation):
+        usage.read(store, agent.conversation, transcript)
     if not text:
         text = wait_for_user(store, agent.conversation, sys.stderr.fileno())
         if not text or (store.from_user and entered(agent, text, store)):
@@ -196,6 +204,12 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
         last = json.load(sys.stdin)
         store.used(conversation, str(last.get("model") or ""))
         words = str(last.get("text") or "").strip()[-1500:]
+        if file := last.get("file"):
+            store.reading(str(file), conversation)
+        usage.told(store, conversation, last.get("turns") or [])
+        if error := str(last.get("error") or "").strip()[-1500:]:
+            store.broke(conversation, usage.fault(error), error)
+            return 0
         nudge = store.stopped(conversation, words, term.asks(words))
         if nudge:
             print(json.dumps({"from": "hub", "text": nudge}))

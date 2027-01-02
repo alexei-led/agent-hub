@@ -12,13 +12,13 @@ The left side is the list of tasks. The right side is one task, with all that yo
 2. The decisions, each with a context, the answers and a recommendation
 3. The work since your last answer, the plan, the links and the time
 
-The page stays on the task after your answer. You select when to go to the next one. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
+After your answer, the next task that waits for you opens. "Undo" brings you back to the answer. After all other actions, the page stays on the task. The Back button of the browser goes to the task that you saw before. On a phone, the list and the task are two screens.
 
 The list shows what waits for you first:
 
 | Part of the list | Contents |
 |---|---|
-| Needs you | Questions and stops. The longest wait is first. This part is always open |
+| Needs you | Agents that are [out of limit](#an-agent-is-out-of-limit), questions and stops. The longest wait is first. This part is always open |
 | Results to read | [Finished tasks](#the-end-of-a-task) that you did not move to Done |
 | Session closed | [Tasks whose session closed](#a-closed-session) before the end |
 | Autopilot decided | Questions that [autopilot](#autopilot) answered in the last hour |
@@ -29,9 +29,9 @@ The list shows what waits for you first:
 
 Push the name of a part to open or close it. "Autopilot decided", "Waiting" and "No task" are closed at first. The page remembers what you select.
 
-The colored word in each row says what the task is: a decision, a permission, a stop, a result. Orange means that you must act.
+The colored word in each row says what the task is: a decision, a permission, a stop, a result. Orange means that you must act. Red means that the agent cannot continue.
 
-In the time strip, blue is work, orange is the wait for you now, gray is a wait for you before, stripes are a wait for someone else.
+In the time strip, blue is work, orange is the wait for you now, gray is a wait for you before, stripes are a wait for someone else, red is a stop by the provider.
 
 | Key | Action |
 |---|---|
@@ -41,14 +41,20 @@ In the time strip, blue is work, orange is the wait for you now, gray is a wait 
 | `r` `e` | Write to the agent, or ask for a simpler question |
 | `j` `k` | Go to the next or previous task |
 | `a` | Start or stop autopilot for this task |
+| `s` | [Replace the agent](#replace-the-agent) |
 | `o` | Show the terminal |
 | `/` | Find a task |
 | `n` | Write work, an answer or a question |
 | `m` | Speak it |
 | `d` | Show finished tasks |
+| `w` | Show [the numbers of the week](#numbers) |
 | `?` | Show all keys |
 
-You can undo an answer for 3 seconds. To speak a text, push [the microphone](#speak).
+You can undo an answer for 3 seconds.
+
+You can also type an answer. `1, but keep it small` selects the first answer and adds your words. The line below the field shows what goes out. If a question has some decisions, one more field adds words to all the answers.
+
+To speak a text, push [the microphone](#speak).
 
 ### The page on an iPhone
 
@@ -310,6 +316,42 @@ A result shows what the agent left in git: files that are not committed, commits
 
 The view "Done" shows the finished tasks by day, with the newest first. Only the newest day is open. An open day shows 8 tasks, and "Show more" shows the rest. Select a project, or only the failed and dropped tasks. All that was said stays.
 
+## An agent is out of limit
+
+```mermaid
+flowchart LR
+  work[Agent works]:::core -->|limit, sign-in or<br/>error of the provider| stop[Needs you:<br/>Out of limit]:::up
+  stop -->|you select an agent,<br/>a provider or a model| other[A new agent continues<br/>in the same folder]:::core
+  stop -->|you select Wait| same[The same agent continues<br/>when the limit ends]:::core
+
+  classDef core  fill:#ecfdf5,stroke:#059669,color:#064e3b
+  classDef up    fill:#fef3c7,stroke:#d97706,color:#451a03
+```
+
+The page shows the error and a maximum of four agents from `launch` in [`config.json`](#accounts-and-routers). A sign shows how each did in the last 7 days:
+
+| Sign | Meaning |
+|---|---|
+| Green dot | It worked after its last error |
+| Empty gray ring | It did nothing this week, so the hub does not know |
+| Empty orange ring | It had an error, or its limit can be over |
+| Red square | It is out of limit now |
+
+- Push an agent, or type a part of its name: `pi`, `deepseek`, `opus`. The keys `1` to `9` and the arrow keys also select.
+- If you type a model that the hub never saw, the hub adds `--model` and this name to the command. Write the agent first, for example `pi nova-9`.
+- "Wait, continue at 16:40" shows only if the error gives the time. The same agent continues one minute after it. "Do not wait" stops this.
+- "Try the same agent again" sends "Continue" to the agent, for example after you paid or signed in.
+
+The hub never replaces an agent by itself.
+
+### Replace the agent
+
+To replace the agent of an open task at any time, push its name below the title, or the key `s`. Its session closes first, thus two agents never work in the same folder. You can undo the close in agterm for a short time. The hub refuses if a worker of the agent still works.
+
+The new agent gets the goal, the plan, your decisions, the last error and the words that you add. It does not get the full conversation. Changes that are not committed stay in the folder, and the hub tells the agent to look at them. A task of a `private` account can go only to an agent of that account.
+
+If an agent works but writes nothing for 20 minutes, the page says "Quiet for 20 min". It can wait for a long command, or it hangs: look at the terminal, or replace it.
+
 ## A closed session
 
 If you close a session before its task is finished, the task goes to "Session closed". It does not count as a task that waits for you, and no new session starts until you select it.
@@ -347,6 +389,20 @@ flowchart LR
 When a task starts, the hub gives the agent a maximum of three tasks with similar titles and goals. The agent decides if one is related, and tells you which one it used.
 
 The search knows only the tasks of the hub, not older sessions.
+
+## Numbers
+
+"Numbers" shows the last 7 days of the space that you selected. The line below the list shows today.
+
+| Number | How the hub gets it |
+|---|---|
+| Pull requests merged | The links of finished tasks, with `gh` |
+| Your usual answer time | The median time from a question to your answer. Answers of autopilot do not count |
+| Lost to limits | The time from a limit to the next work in that task |
+| Output tokens | For Claude Code, from its transcript. For Pi, from its extension. Workers without a task do not count |
+| Cost | Only Pi reports it, as an estimate from list prices |
+
+The hub counts from the version 0.10.0. All of it stays on this Mac.
 
 ## Autopilot
 
@@ -555,6 +611,7 @@ Each `launch` line without `*` is a choice for a new task. If there is no line f
 | Only "Open the terminal", and no field for an answer | A permission prompt, a login or a different dialog covers the input of the terminal | Answer it in the terminal. The hub does not approve permissions. |
 | "This session cannot take messages" | The agent had no turn after the installation, or you typed `/clear` | In Claude Code, send a message. In Pi, type `/reload`. |
 | The agent asks you again for an approval that you gave on the page | The input of its terminal had a draft, or you pushed `Esc` there in the vim mode | Send or delete the draft. Then answer again. |
+| A task hangs at a limit, and the page does not say so | The hooks are from a version before 0.10.0 | Type `agent-hub install`. In Pi, type `/reload`. |
 | An answer shows "not picked up yet" | The agent works | Wait until the turn ends. |
 | "The question changed" | The agent asked a new question | Read the new question and answer it. |
 | "The hub server does not answer" | The `agent-hub` session closed | Type `agent-hub open`. |

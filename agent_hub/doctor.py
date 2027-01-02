@@ -25,7 +25,7 @@ DAY, WEEK = 86400, 7 * 86400
 STUCK = 60  # seconds in which an idle agent must take a message
 IDLE_STUCK = 120  # agterm can be late with the status of a session
 HELD, FEW = 0.5, 5  # autopilot.held: more than this part of at least so many questions
-TURNS = ("turn.started", "turn.ended", "turn.nudged", "question.asked", "task.waits")
+TURNS = ("turn.started", "turn.ended", "turn.broke", "turn.nudged", "question.asked", "task.waits")
 # Refusals are answers of the hub, such as "the question changed". These are faults of the hub.
 BROKEN = ("server.error", "command.error", "action.failed", "hub.failed")
 MANAGED = Path("/Library/Application Support/ClaudeCode/managed-settings.json")

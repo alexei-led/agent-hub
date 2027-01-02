@@ -30,6 +30,7 @@ from agent_hub import (
     router,
     term,
     trace,
+    usage,
     voice,
 )
 from agent_hub.config import Config
@@ -530,6 +531,28 @@ def accounts(tmp_path, store):
 )
 def test_an_agent_continues_on_its_account_and_router_profile(accounts, kind, env, router, command):
     assert accounts.launcher(kind, accounts.account(kind, env), router) == command
+
+
+@pytest.mark.parametrize(
+    "launch, model, router, command",
+    [
+        ("claude work", "", "", "claude-work"),
+        ("claude work", "opus", "", "claude-work --model opus"),
+        ("claude work gpt", "gpt-6", "gpt", "claude-gpt --model gpt-6"),
+        ("pi work", "nova", "nova", "pi-work --model nova"),
+        ("pi work kimi", "nova", "nova", "pi-work --model nova"),
+        ("claude work none", "", None, None),
+        ("claude work", "x; rm -rf ~", None, None),
+        ("claude work", "--resume", None, None),
+    ],
+)
+def test_the_user_types_an_agent_or_a_model(accounts, launch, model, router, command):
+    if command is None:
+        with pytest.raises(HubError):
+            accounts.setup(launch, model)
+    else:
+        (_, _, found), line = accounts.setup(launch, model)
+        assert (found, line) == (router, command)
 
 
 def test_no_screen_is_kept_when_the_account_is_private_or_unknown(accounts):
@@ -1035,6 +1058,115 @@ def test_a_closed_task_continues_in_one_new_session(hub, store, agterm, accounts
     assert "CI is green." in cli.show(store.task(task), store, True)  # why it was asked, not only what
     store.listen("conv-20", 31)
     assert store.claim("conv-20", 31) == ""
+
+
+@pytest.mark.parametrize(
+    "text, error, why, hours",
+    [
+        ("You've hit your session limit · resets 4:40pm", "rate_limit", "limit", 2 + 40 / 60),
+        ("You've hit your weekly limit · resets Jan 4 at 9am", "unknown", "limit", 43),
+        ("You've hit your limit · resets 3am", "unknown", "limit", 13),
+        ("API Error: 402 Insufficient credit balance", "unknown", "limit", None),
+        ("429 Too many requests. Try again in 20 minutes", "", "limit", 20 / 60),
+        ("API Error: 401 Please run /login", "authentication_failed", "signin", None),
+        ("API Error: 529 Overloaded", "overloaded", "provider", None),
+        ("The prompt is over the limit of your model", "invalid_request", "provider", None),
+    ],
+)
+def test_an_error_says_why_and_until_when(text, error, why, hours):
+    at = time.mktime((2027, 1, 2, 14, 0, 0, 0, 0, -1))
+    assert usage.fault(text, error) == why
+    assert usage.reset(text, at) == (pytest.approx(at + hours * 3600) if hours else 0)
+
+
+def breaks(store, monkeypatch, text="You've hit your session limit · resets in 2h"):
+    """What the hook of Claude Code does when the provider refuses a turn."""
+    hook_env(monkeypatch)
+    event = {"session_id": "conv-1", "hook_event_name": "StopFailure", "error": "rate_limit"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, "last_assistant_message": text})))
+    monkeypatch.setattr(hooks, "wait_for_user", lambda *_: None)
+    hooks.claude(store)
+
+
+def test_another_agent_continues_a_task_that_is_out_of_limit(
+    hub, store, agterm, accounts, monkeypatch, tmp_path
+):
+    private = replace(LEAD, account="work")
+    store.register(private)
+    task = store.start(private, "Fix billing", str(tmp_path), [], "work")
+    agterm["S1"]["status"] = "idle"
+    breaks(store, monkeypatch)
+    breaks(store, monkeypatch)  # a retry is the same stop
+
+    def shown():
+        return next(t for t in json.loads(hub("GET", "/api/state")[1])["now"] if t["id"] == task)
+
+    assert (shown()["needs"], len(shown()["stops"])) == ("fault", 1)
+    assert shown()["fault"]["reset"] == pytest.approx(time.time() + 7200, abs=60)
+
+    calls = []
+
+    def ctl(*args):
+        calls.append(args[:2])
+        if args[1] == "close":
+            del agterm["S1"]
+            return ""
+        agterm["S20"] = node("S20", "active")
+        return "S20\n"
+
+    monkeypatch.setattr(term, "ctl", ctl)
+    order = {"task": task, "launch": "claude work gpt", "model": "", "text": "Keep it small"}
+    assert hub("POST", "/api/replace", {**order, "launch": "claude personal"})[0] == 409  # private work
+    agterm["S5"] = {**node("S5", "active"), "parent": "S1"}
+    assert hub("POST", "/api/replace", order)[0] == 409  # a worker still writes
+    assert not calls
+    del agterm["S5"]
+    assert hub("POST", "/api/replace", order)[0] == 200
+    assert calls == [("session", "close"), ("session", "new")]
+    assert (shown()["setup"], shown()["fault"], shown()["needs"]) == ("claude work gpt", None, "")
+
+    store.register(Agent("claude", "S20", "P20", "conv-20", "work", "gpt"))
+    store.listen("conv-20", 30)
+    message = store.claim("conv-20", 30)
+    assert "session limit" in message and "Keep it small" in message
+
+
+def test_the_same_agent_continues_when_its_limit_ends(hub, store, task, agterm, monkeypatch):
+    agterm["S1"]["status"] = "idle"
+    breaks(store, monkeypatch)
+    assert hub("POST", "/api/await", {"task": task, "at": time.time() + 60})[0] == 200
+    assert json.loads(hub("GET", "/api/state")[1])["now"][0]["needs"] == ""
+    assert store.wake() == []
+    store.later(task, time.time() - 1)
+    assert store.wake() == ["Fix sign-in"] and store.wake() == []
+    store.listen("conv-1", 30)
+    assert "limit of your provider is over" in store.claim("conv-1", 30)
+
+
+def test_the_hub_counts_each_message_of_a_transcript_once(store, task, tmp_path):
+    def line(number, output):
+        said = {"id": f"m{number}", "model": "opus", "usage": {"output_tokens": output}}
+        at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 5))
+        return json.dumps({"type": "assistant", "timestamp": at, "message": said}) + "\n"
+
+    transcript = tmp_path / "conv-1.jsonl"
+    transcript.write_text(line(1, 100) + line(1, 100) + line(2, 50)[:30])
+    usage.read(store, "conv-1", str(transcript))
+    assert store.spent(task) == (100, 0)
+    worker = tmp_path / "conv-1/subagents/a.jsonl"
+    worker.parent.mkdir(parents=True)
+    worker.write_text(line(3, 7))
+    transcript.write_text(line(1, 100) + line(1, 100) + line(2, 50))
+    for _ in range(2):
+        usage.read(store, "conv-1", str(transcript))
+    assert store.spent(task) == (157, 0)
+
+    ask(store, task)
+    store.answer(task, store.task(task)["question"], "Yes")
+    store.finish(LEAD, "Merged", True)
+    week = usage.numbers(store, lambda row: row["account"], lambda link: True)
+    assert (week["done"], week["days"][-1]["done"], week["setups"][0]["output"]) == (1, 1, 157)
+    assert week["answer"] == pytest.approx(0, abs=5)
 
 
 PEER = Agent("pi", "S5", "P5", "conv-5", "personal")
@@ -2108,7 +2240,7 @@ def test_install_keeps_the_settings_and_files_of_the_user(tmp_path, monkeypatch)
     once = settings.read_text()
     install(HUB, Config())
     after = json.loads(once)
-    assert settings.read_text() == once and once.count(json.dumps(COMMAND)) == 3
+    assert settings.read_text() == once and once.count(json.dumps(COMMAND)) == 4
     assert after["model"] == "x" and after["hooks"]["Stop"][0] == theirs
     assert settings.stat().st_mode & 0o777 == 0o640
     assert [p.read_text() for p in settings.parent.glob("*.bak-*")] == [before]

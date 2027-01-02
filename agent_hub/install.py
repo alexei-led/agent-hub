@@ -13,7 +13,7 @@ from agent_hub.config import Config
 from agent_hub.store import HubError
 
 COMMAND = '"$HOME/.local/bin/agent-hub" claude-hook'
-EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
+EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure")
 # Claude Code asks before it opens a file outside the project. The images of the user are there.
 READS = "Read(~/.local/state/agent-hub/files/**)"
 
