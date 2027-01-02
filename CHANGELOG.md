@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2027-01-02)
 
 - A task whose agent is out of limit no longer hangs without a word. It goes to the top of "Needs you" as "Out of limit", with the error and the agents that can continue it. Select one, or type an agent, a provider or a model, also one that the hub does not know. If the error says when the limit ends, "Wait" lets the same agent continue then. The same card shows if an agent cannot sign in or its provider has an error. After the update, type `agent-hub install` one time, and `/reload` in Pi.
 - You can replace the agent of each open task at any time: push its name below the title, or the key `s`. The new agent gets the goal, the plan, your decisions and your words, and works in the same folder.
