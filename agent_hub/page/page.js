@@ -1391,7 +1391,8 @@ function questionCard(x, head) {
   );
 }
 // "1, but keep it small" is the first answer with words of the user. "3 files only" is an own answer.
-const WITH = /^(\d)(?:$|[.,:;)]+\s*|\s+(?=(?:but|and|with|also|only|plus|если|но|и|а|только)(?!\p{L})))/iu;
+const WITH =
+  /^(\d)(?:$|[.,:;)]+(?!\d)\s*|\s+(?=(?:but|and|with|also|only|plus|если|но|и|а|только)(?!\p{L}|\s+\d)))/iu;
 function own(d, text) {
   const said = text.trim(),
     found = WITH.exec(said),
@@ -1824,24 +1825,25 @@ function faultCard(x) {
     text && el("p", null, el("code", null, text)),
     ...swapPanel(
       x,
-      reset > now() && x.open
-        ? button(
-            "plain",
-            () =>
-              once(
-                x,
-                async () =>
-                  (await post("await", { task: x.id, at: reset + 60 })) &&
-                  stay(x, `The same agent continues at ${when(reset + 60)}.`),
-              ),
-            `Wait, continue at ${when(reset + 60)}`,
-          )
-        : canWrite(x) &&
-            button("plain", () => reply(x, { text: "Continue", undo: true }), "Try the same agent again"),
+      reset > now() &&
+        x.open &&
+        button(
+          "plain",
+          () =>
+            once(
+              x,
+              async () =>
+                (await post("await", { task: x.id, at: reset + 60 })) &&
+                stay(x, `The same agent continues at ${when(reset + 60)}.`),
+            ),
+          `Wait, continue at ${when(reset + 60)}`,
+        ),
+      canWrite(x) &&
+        button("plain", () => reply(x, { text: "Continue", undo: true }), "Try the same agent again"),
     ),
   );
 }
-function swapPanel(x, other) {
+function swapPanel(x, ...others) {
   const draft = `${key(x)}/swap`,
     list = el("div", { class: "options", id: "swaps" }),
     runs = el("p", { class: "after" }),
@@ -1933,7 +1935,7 @@ function swapPanel(x, other) {
     list,
     el("div", { class: "pair" }, seekField, area(draft, "Words for the new agent (optional)", run)),
     runs,
-    el("div", { class: "actions" }, go, other),
+    el("div", { class: "actions" }, go, ...others),
   ];
 }
 
@@ -2493,9 +2495,14 @@ function tick() {
 // A popover is also above an open dialog.
 function note(text, time = 5000, undo = null) {
   const box = $("note");
-  if (box.matches(":popover-open")) box.hidePopover();
+  // The key u must not find the button of a note that is gone.
+  const hide = () => {
+    if (box.matches(":popover-open")) box.hidePopover();
+    box.replaceChildren();
+  };
+  hide();
   const back = () => {
-    box.hidePopover();
+    hide();
     undo();
   };
   box.replaceChildren(
@@ -2506,7 +2513,7 @@ function note(text, time = 5000, undo = null) {
   );
   box.showPopover();
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), time);
+  noteTimer = setTimeout(hide, time);
 }
 async function post(name, data) {
   try {
@@ -2537,9 +2544,9 @@ async function once(x, run) {
   }
 }
 // After an answer the next task that waits opens. In all other cases only the user moves on.
-function stay(x, text, undo) {
+function stay(x, text, undo, answered) {
   if (chosen !== key(x)) return note(text); // the user is at a different task already
-  const next = x.needs && !$("new").open && waiting().find((y) => key(y) !== key(x));
+  const next = answered && x.needs && !$("new").open && waiting().find((y) => key(y) !== key(x));
   if (next) {
     open(key(next), true);
     return note(text, undo ? 3600 : 5000, undo);
@@ -2582,6 +2589,7 @@ const reply = (x, { text = "", answers, more = "", undo, typed }) =>
       x,
       answers ? `Sent ${answers.length} answers.` : DID.get(text) || `Sent: ${text}`,
       undo && x.question && back,
+      true,
     );
   });
 const SIMPLER =

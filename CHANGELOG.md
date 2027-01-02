@@ -7,7 +7,7 @@
 - If a working agent writes nothing for 20 minutes, the page says "Quiet for 20 min" and offers to replace it. The hub never replaces an agent by itself.
 - More places take your words. `1, but keep it small` selects an answer and adds to it, and the page shows what it sends. You can also add words to all the answers of a question with some decisions.
 - After your answer, the next task that waits for you opens. "Undo" stays in sight and brings you back.
-- "Numbers", or the key `w`, shows the last 7 days: finished tasks, merged pull requests, your usual answer time, the time that limits cost you, and for each agent its tasks, output tokens and stops. Each task shows its output tokens too. The counts start with this version.
+- "Numbers", or the key `w`, shows the last 7 days: finished tasks, merged pull requests, your usual answer time, the time that limits cost you, and for each agent its tasks, output tokens and stops. Each task shows its output tokens too. Limits count from this version.
 
 ## 0.9.0 (2026-12-30)
 

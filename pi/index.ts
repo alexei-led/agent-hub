@@ -93,7 +93,7 @@ export default function agentHub(pi: ExtensionAPI): void {
     if (ctx.mode !== "tui" || process.env.AGTERM_ENABLED !== "1") return;
     conversation = ctx.sessionManager.getSessionId();
     model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
-    await hub("start");
+    await hub("start", JSON.stringify({ file: ctx.sessionManager.getSessionFile() ?? "" }));
     void listen();
   });
 

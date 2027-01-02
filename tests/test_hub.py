@@ -1079,6 +1079,12 @@ def test_an_error_says_why_and_until_when(text, error, why, hours):
     assert usage.reset(text, at) == (pytest.approx(at + hours * 3600) if hours else 0)
 
 
+def test_an_error_in_json_shows_only_its_sentence():
+    error = '{"type":"error","error":{"type":"authentication_error","message":"invalid \\"key\\""},"id":"1"}'
+    assert usage.plain(f"401 {error}") == '401 invalid "key"'
+    assert usage.plain("terminated {") == "terminated {"
+
+
 def breaks(store, monkeypatch, text="You've hit your session limit · resets in 2h"):
     """What the hook of Claude Code does when the provider refuses a turn."""
     hook_env(monkeypatch)
@@ -1096,7 +1102,14 @@ def test_another_agent_continues_a_task_that_is_out_of_limit(
     task = store.start(private, "Fix billing", str(tmp_path), [], "work")
     agterm["S1"]["status"] = "idle"
     breaks(store, monkeypatch)
-    breaks(store, monkeypatch)  # a retry is the same stop
+    store.db.execute("update fault set at=at-3000, said=said-3000")
+    breaks(store, monkeypatch)  # a retry is the same stop, and its text counts from now
+    store.dismiss(task)
+    store.restore(task)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    store.works_in(task, str(tmp_path), str(tmp_path), "main")
+    store.works_in(task, str(tmp_path), str(worktree), "fix")
 
     def shown():
         return next(t for t in json.loads(hub("GET", "/api/state")[1])["now"] if t["id"] == task)
@@ -1109,12 +1122,15 @@ def test_another_agent_continues_a_task_that_is_out_of_limit(
     def ctl(*args):
         calls.append(args[:2])
         if args[1] == "close":
+            assert "--undoable" not in args  # the old agent works, so its shell must end now
             del agterm["S1"]
             return ""
+        assert args[args.index("--cwd") + 1] == str(worktree)
         agterm["S20"] = node("S20", "active")
         return "S20\n"
 
     monkeypatch.setattr(term, "ctl", ctl)
+    agterm["S1"]["status"] = "active"
     order = {"task": task, "launch": "claude work gpt", "model": "", "text": "Keep it small"}
     assert hub("POST", "/api/replace", {**order, "launch": "claude personal"})[0] == 409  # private work
     agterm["S5"] = {**node("S5", "active"), "parent": "S1"}
@@ -1136,9 +1152,11 @@ def test_the_same_agent_continues_when_its_limit_ends(hub, store, task, agterm, 
     breaks(store, monkeypatch)
     assert hub("POST", "/api/await", {"task": task, "at": time.time() + 60})[0] == 200
     assert json.loads(hub("GET", "/api/state")[1])["now"][0]["needs"] == ""
-    assert store.wake() == []
+    assert store.wake(agterm) == []
     store.later(task, time.time() - 1)
-    assert store.wake() == ["Fix sign-in"] and store.wake() == []
+    assert store.wake({}) == [] and store.fault(task)["again"] is None  # the session is closed
+    store.later(task, time.time() - 1)
+    assert store.wake(agterm) == ["Fix sign-in"] and store.wake(agterm) == []
     store.listen("conv-1", 30)
     assert "limit of your provider is over" in store.claim("conv-1", 30)
 
@@ -1160,12 +1178,19 @@ def test_the_hub_counts_each_message_of_a_transcript_once(store, task, tmp_path)
     for _ in range(2):
         usage.read(store, "conv-1", str(transcript))
     assert store.spent(task) == (157, 0)
+    # Pi sends all its messages each time. This time in seconds is a fraction that int() would cut.
+    first, second = (
+        {"at": int(time.time()) * 1000 + n, "model": "k", "output": 10, "cost": 0.5} for n in (5783, 6783)
+    )
+    for turns in ([first], [first], [first, second]):
+        usage.told(store, "conv-1", turns)
+    assert store.spent(task) == (177, 1)
 
     ask(store, task)
     store.answer(task, store.task(task)["question"], "Yes")
     store.finish(LEAD, "Merged", True)
     week = usage.numbers(store, lambda row: row["account"], lambda link: True)
-    assert (week["done"], week["days"][-1]["done"], week["setups"][0]["output"]) == (1, 1, 157)
+    assert (week["done"], week["days"][-1]["done"], week["setups"][0]["output"]) == (1, 1, 177)
     assert week["answer"] == pytest.approx(0, abs=5)
 
 

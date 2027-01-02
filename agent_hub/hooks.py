@@ -131,7 +131,7 @@ def claude(store: Store) -> int:
     name = event.get("hook_event_name")
     store.register(agent)
     transcript = str(event.get("transcript_path") or "")
-    if transcript and store.current(agent.conversation):
+    if transcript:
         store.reading(transcript, agent.conversation)  # the hub looks there if the agent still writes
     if name == "UserPromptSubmit":
         prompt = str(event.get("prompt") or "").lstrip()
@@ -198,7 +198,10 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
         return 0
     if action != "listen":
         store.register(agent)
-    if action == "prompt":
+    if action == "start":
+        if file := json.loads(sys.stdin.read() or "{}").get("file"):  # a Pi before /reload sends nothing
+            store.reading(str(file), conversation)
+    elif action == "prompt":
         store.prompted(conversation)
     elif action == "stop":
         last = json.load(sys.stdin)
@@ -207,8 +210,8 @@ def pi(store: Store, action: str, conversation: str, model: str) -> int:
         if file := last.get("file"):
             store.reading(str(file), conversation)
         usage.told(store, conversation, last.get("turns") or [])
-        if error := str(last.get("error") or "").strip()[-1500:]:
-            store.broke(conversation, usage.fault(error), error)
+        if error := str(last.get("error") or "").strip():
+            store.broke(conversation, usage.fault(error), usage.plain(error)[:1500])
             return 0
         nudge = store.stopped(conversation, words, term.asks(words))
         if nudge:

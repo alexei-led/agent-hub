@@ -43,6 +43,15 @@ def fault(text: str, error: str = "") -> str:
     return "provider"
 
 
+def plain(text: str) -> str:
+    """The sentence in an error that a provider sent as JSON: '401 {"error": {"message": "invalid key"}}'."""
+    found = re.search(r'^([^{]*)\{.*?"message"\s*:\s*("(?:[^"\\]|\\.)*")', text, re.DOTALL)
+    try:
+        return f"{found[1]}{json.loads(found[2])}" if found else text
+    except ValueError:
+        return text
+
+
 # "resets 4:40pm (Europe/Berlin)", "resets Jan 4 at 9am", "resets 16:40", "try again in 2 hours".
 RESET = re.compile(
     r"resets?(?: at| on)? (?:(?P<month>[A-Z][a-z]{2})[a-z]* (?P<day>\d{1,2})(?:,| at)* )?"
@@ -126,7 +135,7 @@ def told(store: Store, conversation: str, turns: Any) -> None:
     except (TypeError, KeyError, ValueError):
         return
     if new:
-        store.count(was, max(int(at * 1000) for at, *_ in new), "", new)
+        store.count(was, max(round(at * 1000) for at, *_ in new), "", new)
 
 
 def last_sign(files: Iterable[str]) -> float:
@@ -144,20 +153,19 @@ def last_sign(files: Iterable[str]) -> float:
 def spans(store: Store, task: int, now: float) -> list[tuple[float, float, str]]:
     """What a task did from when to when. A fault is a part of the time in which the task was quiet."""
     changes = store.changes(task)
-    found = [
-        (change["at"], following["at"] if following else now, change["state"])
-        for change, following in zip(changes, [*changes[1:], None])
-        if change["state"] not in ("done", "failed")
-    ]
-    stops = store.db.execute("select at, ended from fault where task=?", (task,)).fetchall()
-
-    def name(start: float, end: float, state: str) -> str:
-        stopped = state == "quiet" and any(
-            stop["at"] < end and (stop["ended"] or now) > start for stop in stops
-        )
-        return "fault" if stopped else state
-
-    return [(start, end, name(start, end, state)) for start, end, state in found]
+    stops = store.db.execute("select at, ended from fault where task=? order by at", (task,)).fetchall()
+    found = []
+    for change, following in zip(changes, [*changes[1:], None]):
+        start, end, state = change["at"], following["at"] if following else now, change["state"]
+        if state in ("done", "failed"):
+            continue
+        for stop in stops if state == "quiet" else ():
+            first, last = max(start, stop["at"]), min(end, stop["ended"] or now)
+            if first < last:
+                found += [(start, first, state), (first, last, "fault")]
+                start = last
+        found.append((start, end, state))
+    return [span for span in found if span[0] < span[1]]
 
 
 def numbers(

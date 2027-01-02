@@ -360,7 +360,8 @@ class View:
                     for title, answer in steering.steer():
                         if OWN:
                             notify(title, f"Autopilot answered: {answer}")
-                    for title in steering.wake():
+                    # Without the tree of agterm, nobody knows which sessions are open.
+                    for title in steering.wake(self.tree[1]) if self.tree[0] and not self.tree[2] else ():
                         if OWN:
                             notify(title, "The limit is over. The agent continues")
                     self.stale = True  # some things change with time only, and config.json can change
@@ -502,7 +503,7 @@ class View:
             "reachable": bool(node and lives and lives.conversation == row["conversation"]),
             "launch": None if trouble else accounts.launcher(row["kind"], row["account"], row["router"]),
             "setup": accounts.key(row["kind"], row["account"], row["router"]),
-            "fault": {**dict(fault), "reset": usage.reset(fault["text"], fault["at"])} if fault else None,
+            "fault": {**dict(fault), "reset": usage.reset(fault["text"], fault["said"])} if fault else None,
             "quiet": self._quiet(row) if node and not needs else 0,
             "spent": dict(zip(("output", "cost"), self.store.spent(row["id"]))),
             "stops": [
@@ -517,8 +518,8 @@ class View:
         """Since when a working agent writes nothing, if that is long. 0: it writes, or nobody knows."""
         if row["state"] != "working" or not row["busy"] or not row["conversation"]:
             return 0
-        sign = usage.last_sign(self.store.transcripts(row["conversation"]))
-        sign = max(sign, row["updated"]) if sign else 0
+        files = self.store.transcripts(row["conversation"])
+        sign = max(usage.last_sign(files), row["updated"]) if files else 0
         return sign if sign and time.time() - sign >= SILENCE else 0
 
     def _setups(self, accounts: config.Config) -> list[dict[str, Any]]:
@@ -547,9 +548,9 @@ class View:
             if accounts.launcher(stop["agent"], stop["account"], stop["router"]):
                 setup = one(stop["agent"], stop["account"], stop["router"])
                 setup["fault"] = {
-                    "at": stop["at"],
+                    "at": stop["said"],
                     "why": stop["why"],
-                    "reset": usage.reset(stop["text"], stop["at"]),
+                    "reset": usage.reset(stop["text"], stop["said"]),
                 }
         return list(found.values())
 
@@ -1011,6 +1012,7 @@ def proceed(
     """Continue a task whose session is closed, on the same agent, account and router profile.
 
     answer runs when the session is open: if none opens, the question stays.
+    swapped: the agent that replaces it, its command, and more words for its first message.
     """
     sessions = term.sessions()
     if task["session"] in sessions:
@@ -1022,7 +1024,11 @@ def proceed(
     )
     if not command:
         raise HubError(f"config.json has no launch command for '{task['kind']} {task['account']}'")
-    folder = next((path for path in (task["project"], task["checkout"]) if Path(path).is_dir()), None)
+    # A new agent does not know the worktree, and the work that is not committed is there.
+    worked = [place["folder"] for place in reversed(store.places(task["id"]))] if swapped else []
+    folder = next(
+        (path for path in (*worked, task["project"], task["checkout"]) if Path(path).is_dir()), None
+    )
     if not folder:
         raise HubError(f"{task['checkout']} is gone")
     known = any(node["workspace_id"] == task["workspace"] for node in sessions.values())
@@ -1052,7 +1058,9 @@ def swap(store: Store, task: sqlite3.Row, body: dict[str, Any], reread: Reread) 
             raise HubError("the session of this task has a different task now")
         if why := held(sessions, session, opened, its_own=False):
             raise HubError(why)
-        term.ctl("session", "close", "--undoable", "--target", session)
+        # An undoable close keeps the shell for some time, and an agent that works would go on there.
+        undoable = [] if sessions[session].get("status") == "active" else ["--undoable"]
+        term.ctl("session", "close", *undoable, "--target", session)
         reread()
     fault, words = store.fault(task["id"]), str(body.get("text") or "").strip()
     more = " You replace the agent that worked on it. Its work can be in the folder and not committed: look at git"

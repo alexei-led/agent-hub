@@ -337,7 +337,7 @@ The page shows the error and a maximum of four agents from `launch` in [`config.
 | Empty orange ring | It had an error, or its limit can be over |
 | Red square | It is out of limit now |
 
-- Push an agent, or type a part of its name: `pi`, `deepseek`, `opus`. The keys `1` to `9` and the arrow keys also select.
+- Push an agent, or type a part of its name: `pi`, `deepseek`, `opus`. The keys `1` to `9` select when no field is active. In the field, use the arrow keys.
 - If you type a model that the hub never saw, the hub adds `--model` and this name to the command. Write the agent first, for example `pi nova-9`.
 - "Wait, continue at 16:40" shows only if the error gives the time. The same agent continues one minute after it. "Do not wait" stops this.
 - "Try the same agent again" sends "Continue" to the agent, for example after you paid or signed in.
@@ -346,11 +346,11 @@ The hub never replaces an agent by itself.
 
 ### Replace the agent
 
-To replace the agent of an open task at any time, push its name below the title, or the key `s`. Its session closes first, thus two agents never work in the same folder. You can undo the close in agterm for a short time. The hub refuses if a worker of the agent still works.
+To replace the agent of an open task at any time, push its name below the title, or the key `s`. Its session closes first, thus two agents never work in the same folder. If the agent did not work at that time, you can undo the close in agterm for a short time. Do not do this while the new agent works. The hub refuses if a worker of the agent still works.
 
-The new agent gets the goal, the plan, your decisions, the last error and the words that you add. It does not get the full conversation. Changes that are not committed stay in the folder, and the hub tells the agent to look at them. A task of a `private` account can go only to an agent of that account.
+The new agent gets the goal, the plan, your decisions, the last error and the words that you add. It does not get the full conversation. It starts in the last folder or worktree that the task used. Changes that are not committed stay there, and the hub tells the agent to look at them. A task of a `private` account can go only to an agent of that account.
 
-If an agent works but writes nothing for 20 minutes, the page says "Quiet for 20 min". It can wait for a long command, or it hangs: look at the terminal, or replace it.
+If an agent works but writes nothing for 20 minutes, the page says "Quiet for 20 min". The hub does not know this for a session from before the update. The agent can wait for a long command, or it hangs: look at the terminal, or replace it.
 
 ## A closed session
 
@@ -402,7 +402,7 @@ The search knows only the tasks of the hub, not older sessions.
 | Output tokens | For Claude Code, from its transcript. For Pi, from its extension. Workers without a task do not count |
 | Cost | Only Pi reports it, as an estimate from list prices |
 
-The hub counts from the version 0.10.0. All of it stays on this Mac.
+Limits and errors count from the version 0.10.0. Tokens include the earlier work of tasks that were open at the update. All of it stays on this Mac.
 
 ## Autopilot
 

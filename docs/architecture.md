@@ -114,7 +114,7 @@ sequenceDiagram
   participant Hook
   participant DB as hub.db
   participant Server
-  Agent->>Hook: StopFailure, or agent_end with an error in Pi
+  Agent->>Hook: StopFailure, or agent_settled with an error in Pi
   Hook->>DB: fault: limit, signin or provider
   DB-->>Server: The task needs you
   alt You select an agent

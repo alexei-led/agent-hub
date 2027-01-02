@@ -9,7 +9,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,8 +94,8 @@ create table if not exists heard(
   task integer not null references task(id), other integer not null references task(id),
   primary key(task, other));
 create table if not exists fault(
-  id integer primary key, task integer not null references task(id), at real not null, why text not null,
-  text text not null, agent text not null, account text not null, router text not null, ended real, again real);
+  id integer primary key, task integer not null references task(id), at real not null, said real not null,
+  why text not null, text text not null, agent text not null, account text not null, router text not null, ended real, again real);
 create table if not exists turn(
   task integer not null references task(id), day text not null, agent text not null, account text not null,
   router text not null, model text not null, output integer not null, cost real not null, at real not null,
@@ -971,12 +971,13 @@ class Store:
             )
             if same and (last["ended"] is None or now - last["ended"] < AGAIN):
                 self.db.execute(
-                    "update fault set ended=null, again=null, text=? where id=?", (text, last["id"])
+                    "update fault set ended=null, again=null, text=?, said=? where id=?",
+                    (text, now, last["id"]),
                 )
             else:
                 self.db.execute(
-                    "insert into fault(task,at,why,text,agent,account,router) values(?,?,?,?,?,?,?)",
-                    (task["id"], now, why, text, task["kind"], task["account"], task["router"]),
+                    "insert into fault(task,at,said,why,text,agent,account,router) values(?,?,?,?,?,?,?,?)",
+                    (task["id"], now, now, why, text, task["kind"], task["account"], task["router"]),
                 )
                 self._say(task["id"], "agent", "quiet", text)
 
@@ -994,16 +995,19 @@ class Store:
             self._note("limit.awaited", task=task_id, why="on" if at else "off")
             self.db.execute("update fault set again=? where task=? and ended is null", (at or None, task_id))
 
-    def wake(self) -> list[str]:
-        """Continues the tasks whose limit is over. Returns their titles."""
+    def wake(self, sessions: Container[str]) -> list[str]:
+        """Continues the tasks whose limit is over. Returns their titles. The sessions are those that are open."""
         rows = self.db.execute(
-            "select task.id, task.title from fault join task on task.id=fault.task"
+            "select task.id, task.title, task.session from fault join task on task.id=fault.task"
             " where fault.ended is null and fault.again<=?",
             (time.time(),),
         ).fetchall()
         for row in rows:
-            self.answer(row["id"], None, GO_ON)
-        return [row["title"] for row in rows]
+            if row["session"] in sessions:
+                self.answer(row["id"], None, GO_ON)
+            else:
+                self.later(row["id"], 0)  # nobody is there to continue, so the user must select again
+        return [row["title"] for row in rows if row["session"] in sessions]
 
     def reading(self, file: str, conversation: str) -> sqlite3.Row:
         """How far the hub read a transcript."""
@@ -1278,6 +1282,7 @@ class Store:
             if waits and self._circle(task_id, waits["other"]):
                 raise HubError(f"too late, task {waits['other']} waits for others that wait for this task")
             self.db.execute("delete from message where id=?", (last["id"],))
+            dropped = self.changes(task_id)[-1]["at"]
             self.db.execute(
                 "delete from change where rowid=(select max(rowid) from change where task=?)", (task_id,)
             )
@@ -1291,6 +1296,8 @@ class Store:
                 note = note.partition(": ")[2]
             self._note("task.restored", task=task_id)
             self._set(task_id, state=state, question=asked if state == "asking" else None, note=note, seen=0)
+            if state == "quiet":  # the drop ended the error of the provider too
+                self.db.execute("update fault set ended=null where task=? and ended>=?", (task_id, dropped))
             # The time of autopilot starts again, as after undo().
             self.db.execute("update task set autopilot=? where id=? and autopilot>0", (time.time(), task_id))
             if not task["conversation"]:

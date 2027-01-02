@@ -32,7 +32,7 @@ To update, type:
 brew upgrade agent-hub
 ```
 
-The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from a version before 0.10, also type `agent-hub install`.
+The server and the page change to the new version in some seconds. In Pi, type `/reload`. If you update from a version before 0.10, also type `agent-hub install`. From a version before 0.6, also type `agent-hub open`.
 
 ## What it does
 
