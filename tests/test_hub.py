@@ -1110,6 +1110,8 @@ def test_another_agent_continues_a_task_that_is_out_of_limit(
     worktree.mkdir()
     store.works_in(task, str(tmp_path), str(tmp_path), "main")
     store.works_in(task, str(tmp_path), str(worktree), "fix")
+    store.works_in(task, str(tmp_path), str(tmp_path), "main")
+    store.works_in(task, str(tmp_path), str(worktree), "fix")
 
     def shown():
         return next(t for t in json.loads(hub("GET", "/api/state")[1])["now"] if t["id"] == task)

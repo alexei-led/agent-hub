@@ -765,7 +765,7 @@ def begin(store: Store, body: dict[str, Any], reread: Reread) -> int:
     with closes_on_fault(session):
         reread()
         task = store.begin(agent, text, folder, space, bool(body.get("autopilot")), "\n\n".join(more), goal)
-    for path in folders:
+    for path in reversed(folders):  # the agent starts in the first
         store.works_in(task, config.checkout(path), path, "")
     store.recall(task, lambda row: accounts.recalls(row, agent, space))
     return task

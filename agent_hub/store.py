@@ -1318,9 +1318,10 @@ class Store:
         return bool(last and last["kind"] == "unfinished")
 
     def works_in(self, task_id: int, checkout: str, folder: str, branch: str) -> None:
+        """The newest place is the one that the task used last."""
         with self.write():
             self.db.execute(
-                "insert or ignore into place(task,checkout,folder,branch) values(?,?,?,?)",
+                "insert or replace into place(task,checkout,folder,branch) values(?,?,?,?)",
                 (task_id, checkout, folder, branch),
             )
 
